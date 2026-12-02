@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,19 +38,28 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -76,14 +86,12 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +100,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,7 +108,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -107,6 +118,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.data.model.AccountType
 import com.example.data.model.AccountWithBalance
@@ -117,11 +130,15 @@ import com.example.data.model.PredefinedBanks
 import com.example.data.model.TransactionType
 import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
+import com.example.util.CategorySuggestion
 import com.example.util.CurrencyUtils
+import com.example.util.GeminiCategorySuggester
 import com.example.util.QrDecoder
 import com.example.util.UpiPaymentDetails
 import com.example.util.UpiQrParser
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class ScannerStage {
     SCANNING,
@@ -145,8 +162,9 @@ fun QrScannerSheet(
         receiverContact: String
     ) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     var stage by remember { mutableStateOf(ScannerStage.SCANNING) }
     var scannedDetails by remember { mutableStateOf<UpiPaymentDetails?>(null) }
@@ -159,13 +177,49 @@ fun QrScannerSheet(
     }
     var amountText by remember { mutableStateOf("") }
     var noteText by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("Shopping") }
+    var selectedCategory by remember { mutableStateOf("Food & Dining") }
     var selectedUpiApp by remember { mutableStateOf<PaymentAppInfo?>(null) }
     var upiIdOverride by remember { mutableStateOf("") }
     var isProcessingPayment by remember { mutableStateOf(false) }
     var didUpdateAccount by remember { mutableStateOf(true) }
     var launchedAppName by remember { mutableStateOf("UPI") }
     var submittedAmount by remember { mutableDoubleStateOf(0.0) }
+
+    var aiSuggestedCategory by remember { mutableStateOf<CategorySuggestion?>(null) }
+    var isAiSuggestingCategory by remember { mutableStateOf(false) }
+    var userOverrodeCategory by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    fun triggerAiCategorization(force: Boolean = false) {
+        val inputReason = noteText.ifBlank {
+            listOfNotNull(scannedDetails?.transactionNote, scannedDetails?.payeeName).joinToString(" ").trim()
+        }
+        if (inputReason.isNotBlank() || force) {
+            coroutineScope.launch {
+                isAiSuggestingCategory = true
+                val suggestion = GeminiCategorySuggester.suggestCategory(
+                    merchantOrDescription = inputReason,
+                    transactionType = TransactionType.DEBIT
+                )
+                aiSuggestedCategory = suggestion
+                isAiSuggestingCategory = false
+                if (suggestion.category.isNotBlank() && (!userOverrodeCategory || force)) {
+                    selectedCategory = suggestion.category
+                    if (force) userOverrodeCategory = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(noteText, scannedDetails) {
+        val inputReason = noteText.ifBlank {
+            listOfNotNull(scannedDetails?.transactionNote, scannedDetails?.payeeName).joinToString(" ").trim()
+        }
+        if (inputReason.isNotBlank()) {
+            delay(300)
+            triggerAiCategorization(force = false)
+        }
+    }
 
     // Photo picker launcher for scanning from gallery
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -192,28 +246,48 @@ fun QrScannerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.testTag("qr_scanner_sheet")
+    // Full-screen non-draggable Dialog: completely eliminates any slide-down-to-discard gesture
+    // whether the software keyboard is open or closed. Only the top-right ✕ button can discard.
+    Dialog(
+        onDismissRequest = {
+            // Disabled: sliding down, back press, or outside tap never discards.
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
     ) {
-        Column(
+        BackHandler(enabled = true) {
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+        }
+
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp)
-                .verticalScroll(rememberScrollState())
+                .fillMaxSize()
+                .imePadding()
+                .testTag("qr_scanner_sheet"),
+            color = MaterialTheme.colorScheme.surface
         ) {
-            // Sheet Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                // Pinned Sticky Header - Discard "X" button always in top right, aligned to clear the notch
+                Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Box(
                         modifier = Modifier
@@ -262,19 +336,43 @@ fun QrScannerSheet(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("close_qr_scanner_btn")
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("close_qr_scanner_btn")
+                        .testTag("discard_scanner_button")
                 ) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Discard transaction",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            // Scrollable Content
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 20.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Spacer(modifier = Modifier.height(4.dp))
 
-            AnimatedContent(
-                targetState = stage,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "scanner_stage_transition"
-            ) { currentStage ->
+                AnimatedContent(
+                    targetState = stage,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "scanner_stage_transition"
+                ) { currentStage ->
                 when (currentStage) {
                     ScannerStage.SCANNING -> {
                         ScanningView(
@@ -318,7 +416,13 @@ fun QrScannerSheet(
                                 noteText = noteText,
                                 onNoteChange = { noteText = it },
                                 selectedCategory = selectedCategory,
-                                onSelectCategory = { selectedCategory = it },
+                                onSelectCategory = { 
+                                    selectedCategory = it
+                                    userOverrodeCategory = true
+                                },
+                                aiSuggestedCategory = aiSuggestedCategory,
+                                isAiSuggestingCategory = isAiSuggestingCategory,
+                                onGeminiSuggestClick = { triggerAiCategorization(force = true) },
                                 selectedUpiApp = selectedUpiApp,
                                 onSelectUpiApp = { selectedUpiApp = it },
                                 upiIdOverride = upiIdOverride,
@@ -481,6 +585,9 @@ fun QrScannerSheet(
                         )
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(32.dp))
+            }
             }
         }
     }
@@ -730,6 +837,9 @@ private fun PaymentDetailsView(
     onNoteChange: (String) -> Unit,
     selectedCategory: String,
     onSelectCategory: (String) -> Unit,
+    aiSuggestedCategory: CategorySuggestion? = null,
+    isAiSuggestingCategory: Boolean = false,
+    onGeminiSuggestClick: () -> Unit = {},
     selectedUpiApp: PaymentAppInfo?,
     onSelectUpiApp: (PaymentAppInfo?) -> Unit,
     upiIdOverride: String,
@@ -1104,20 +1214,145 @@ private fun PaymentDetailsView(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Transaction Category
-        Text(
-            text = "Category",
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface
+        // Reason of Payment / Description
+        OutlinedTextField(
+            value = noteText,
+            onValueChange = onNoteChange,
+            label = { Text("Reason of Payment / Description") },
+            placeholder = { Text("e.g. Food, Dinner with friends, Swiggy, Groceries, Uber, Rent") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                keyboardType = KeyboardType.Text,
+                autoCorrectEnabled = true
+            ),
+            trailingIcon = {
+                if (noteText.isNotBlank()) {
+                    IconButton(
+                        onClick = { onNoteChange("") },
+                        modifier = Modifier.testTag("upi_clear_note_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear Note",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("upi_note_input"),
+            shape = RoundedCornerShape(12.dp)
         )
-        Spacer(modifier = Modifier.height(6.dp))
+
+        // Prominent AI Categorization banner when suggestion is available
+        if (aiSuggestedCategory != null) {
+            val sug = aiSuggestedCategory
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .testTag("upi_ai_categorized_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-categorized as: ${sug.category}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Confidence: ${sug.confidence} • ${if (sug.isAiGenerated) "Gemini AI" else "Smart Suggester"}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                    if (selectedCategory != sug.category) {
+                        TextButton(
+                            onClick = { onSelectCategory(sug.category) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Apply", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Transaction Category Header with Gemini Action
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Category",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !isAiSuggestingCategory) { onGeminiSuggestClick() }
+                    .background(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("upi_ai_suggest_category_btn")
+            ) {
+                if (isAiSuggestingCategory) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "Gemini Auto-Categorize",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = if (isAiSuggestingCategory) "Categorizing..." else "Gemini Suggest",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CategoryConstants.expenseCategories.take(8).forEach { cat ->
+            CategoryConstants.expenseCategories.forEach { cat ->
                 val isSelected = selectedCategory == cat.name
                 FilterChip(
                     selected = isSelected,
@@ -1127,26 +1362,6 @@ private fun PaymentDetailsView(
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Remarks / Note
-        OutlinedTextField(
-            value = noteText,
-            onValueChange = onNoteChange,
-            label = { Text("Payment Note (Optional)") },
-            placeholder = { Text("e.g. Dinner, Coffee, Groceries") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Sentences,
-                keyboardType = KeyboardType.Text,
-                autoCorrectEnabled = true
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("upi_note_input"),
-            shape = RoundedCornerShape(12.dp)
-        )
 
         Spacer(modifier = Modifier.height(24.dp))
 

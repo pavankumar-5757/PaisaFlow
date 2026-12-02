@@ -70,6 +70,8 @@ class ExampleRobolectricTest {
     assertFalse(syncManager.isAutoSyncEnabled.value)
     syncManager.setAutoSyncEnabled(true)
     assertTrue(syncManager.isAutoSyncEnabled.value)
+    assertFalse(syncManager.hasConfiguredWebClientId("PLACEHOLDER_WEB_CLIENT_ID.apps.googleusercontent.com"))
+    assertTrue(syncManager.hasConfiguredWebClientId("123456-abc.apps.googleusercontent.com"))
   }
 
   @Test
@@ -94,5 +96,103 @@ class ExampleRobolectricTest {
 
     val custom = com.example.data.model.PredefinedBanks.findByName("My Vacation Savings")
     org.junit.Assert.assertNull(custom)
+  }
+
+  @Test
+  fun `local backup manager formats file sizes accurately`() {
+    assertEquals("500 B", com.example.util.LocalBackupManager.formatFileSize(500))
+    assertEquals("1.5 KB", com.example.util.LocalBackupManager.formatFileSize(1536))
+    assertEquals("2.0 MB", com.example.util.LocalBackupManager.formatFileSize(2 * 1024 * 1024))
+  }
+
+  @Test
+  fun `local backup creation exports accounts and transactions with absolute path`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val testAccount = com.example.data.model.Account(
+      id = 101L,
+      name = "HDFC Bank",
+      type = com.example.data.model.AccountType.BANK,
+      initialBalance = 15000.0,
+      colorHex = "#004C8F"
+    )
+    val testTxn = com.example.data.model.Transaction(
+      id = 501L,
+      accountId = 101L,
+      amount = 750.0,
+      type = com.example.data.model.TransactionType.DEBIT,
+      category = "Groceries",
+      note = "Supermarket shopping",
+      timestamp = System.currentTimeMillis()
+    )
+
+    val result = com.example.util.LocalBackupManager.createLocalBackup(
+      context = context,
+      accounts = listOf(testAccount),
+      transactions = listOf(testTxn)
+    )
+
+    assertTrue(result.success)
+    assertEquals(1, result.accountsCount)
+    assertEquals(1, result.transactionsCount)
+    assertTrue(result.absolutePath.isNotBlank())
+    assertTrue(result.absolutePath.endsWith(".json"))
+    org.junit.Assert.assertNotNull(result.file)
+    assertTrue(result.file!!.exists())
+    assertTrue(result.file!!.length() > 0)
+  }
+
+  @Test
+  fun `dashboard preferences persists and clears selected bank account ids`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = com.example.util.DashboardPreferences(context)
+
+    prefs.selectedBalanceAccountIds = emptySet()
+    assertTrue(prefs.selectedBalanceAccountIds.isEmpty())
+
+    prefs.selectedBalanceAccountIds = setOf(1L, 3L, 5L)
+    assertEquals(setOf(1L, 3L, 5L), prefs.selectedBalanceAccountIds)
+
+    prefs.selectedBalanceAccountIds = emptySet()
+    assertTrue(prefs.selectedBalanceAccountIds.isEmpty())
+  }
+
+  @Test
+  fun `transaction draft preferences keeps entry on hold across app switches`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val draftPrefs = com.example.util.TransactionDraftPreferences(context)
+    draftPrefs.clearDraft()
+    org.junit.Assert.assertNull(draftPrefs.loadDraft())
+
+    val heldDraft = com.example.util.TransactionDraft(
+      isSheetOpen = true,
+      isOnHold = true,
+      editingTransactionId = null,
+      formMode = "DEBIT",
+      amountText = "1250.50",
+      selectedAccountId = 2L,
+      selectedToAccountId = 3L,
+      selectedCategory = "Food & Dining",
+      selectedPaymentApp = "Google Pay",
+      noteText = "Dinner at restaurant",
+      timestamp = 1786963200000L,
+      receiptImageUri = "content://receipt/123",
+      receiverContact = "9876543210",
+      userOverrodeCategory = true
+    )
+
+    draftPrefs.saveDraft(heldDraft)
+    val loaded = draftPrefs.loadDraft()
+    org.junit.Assert.assertNotNull(loaded)
+    assertTrue(loaded!!.isSheetOpen)
+    assertTrue(loaded.isOnHold)
+    assertEquals("1250.50", loaded.amountText)
+    assertEquals(2L, loaded.selectedAccountId)
+    assertEquals("Food & Dining", loaded.selectedCategory)
+    assertEquals("Google Pay", loaded.selectedPaymentApp)
+    assertEquals("Dinner at restaurant", loaded.noteText)
+    assertEquals("9876543210", loaded.receiverContact)
+
+    draftPrefs.clearDraft()
+    org.junit.Assert.assertNull(draftPrefs.loadDraft())
   }
 }

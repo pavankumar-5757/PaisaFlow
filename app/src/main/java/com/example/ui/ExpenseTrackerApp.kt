@@ -2,19 +2,33 @@ package com.example.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +36,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
@@ -30,9 +46,13 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -46,6 +66,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -68,6 +89,7 @@ import com.example.ui.components.FirstTimeGoogleLoginDialog
 import com.example.ui.components.GoogleAccountChooserDialog
 import com.example.ui.components.QrScannerSheet
 import com.example.ui.components.SecuritySettingsDialog
+import com.example.ui.components.SignInPageDialog
 import com.example.ui.screens.AccountDetailScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AppLockScreen
@@ -159,6 +181,65 @@ fun ExpenseTrackerApp(
         }
     }
 
+    val isFirstTimeLoginPromptOpen by viewModel.isFirstTimeLoginPromptOpen.collectAsStateWithLifecycle()
+    val pendingDriveConsentRequest by viewModel.pendingDriveConsentRequest.collectAsStateWithLifecycle()
+
+    // Register external ActivityResultLaunchers above the AppLock gate so they stay active
+    // even if the device briefly backgrounds during Google Account / Drive consent screens.
+    val systemAccountPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.endExternalAuthFlow()
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val email = result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
+            if (!email.isNullOrBlank()) {
+                if (isFirstTimeLoginPromptOpen) {
+                    viewModel.completeFirstTimeLogin(email, null, activity)
+                } else {
+                    viewModel.selectGoogleAccount(email, null, activity)
+                }
+            }
+        }
+    }
+
+    val drivePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onDrivePermissionResult(activity, result.resultCode, result.data)
+    }
+
+    val driveConsentIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.onDriveFallbackPermissionResult(activity, result.resultCode)
+    }
+
+    LaunchedEffect(pendingDriveConsentRequest?.id) {
+        val request = pendingDriveConsentRequest ?: return@LaunchedEffect
+        viewModel.beginExternalAuthFlow()
+        try {
+            when {
+                request.pendingIntent != null -> {
+                    drivePermissionLauncher.launch(
+                        IntentSenderRequest.Builder(request.pendingIntent.intentSender).build()
+                    )
+                    viewModel.consumePendingDrivePermissionIntent()
+                }
+                request.fallbackIntent != null -> {
+                    driveConsentIntentLauncher.launch(request.fallbackIntent)
+                    viewModel.consumePendingDrivePermissionIntent()
+                }
+                else -> {
+                    viewModel.consumePendingDrivePermissionIntent()
+                    viewModel.onDrivePermissionResult(activity, android.app.Activity.RESULT_CANCELED, null)
+                }
+            }
+        } catch (e: Exception) {
+            viewModel.consumePendingDrivePermissionIntent()
+            viewModel.onDrivePermissionLaunchFailed(activity, e)
+        }
+    }
+
     ExpenseTrackerTheme(
         darkTheme = useDarkTheme,
         themeId = selectedThemeId
@@ -178,6 +259,8 @@ fun ExpenseTrackerApp(
         val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
         val accountsWithBal by viewModel.accountsWithBalance.collectAsStateWithLifecycle()
         val totalBalance by viewModel.totalBalance.collectAsStateWithLifecycle()
+        val selectedBalanceAccountIds by viewModel.selectedBalanceAccountIds.collectAsStateWithLifecycle()
+        val selectedAccountsTotalBalance by viewModel.selectedAccountsTotalBalance.collectAsStateWithLifecycle()
         val allTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
         val filteredTransactions by viewModel.filteredTransactions.collectAsStateWithLifecycle()
         val selectedAccountWithBal by viewModel.selectedAccountWithBalance.collectAsStateWithLifecycle()
@@ -191,6 +274,7 @@ fun ExpenseTrackerApp(
 
         val isTransactionSheetOpen by viewModel.isTransactionSheetOpen.collectAsStateWithLifecycle()
         val editingTransaction by viewModel.editingTransaction.collectAsStateWithLifecycle()
+        val transactionDraft by viewModel.transactionDraft.collectAsStateWithLifecycle()
         val isAccountDialogOpen by viewModel.isAccountDialogOpen.collectAsStateWithLifecycle()
         val editingAccount by viewModel.editingAccount.collectAsStateWithLifecycle()
         val deleteTarget by viewModel.deleteTarget.collectAsStateWithLifecycle()
@@ -201,25 +285,28 @@ fun ExpenseTrackerApp(
         val isAutoSyncEnabled by viewModel.isAutoSyncEnabled.collectAsStateWithLifecycle()
         val isAccountChooserOpen by viewModel.isAccountChooserOpen.collectAsStateWithLifecycle()
         val availableGoogleAccounts by viewModel.availableGoogleAccounts.collectAsStateWithLifecycle()
+        val isGoogleSigningIn by viewModel.isGoogleSigningIn.collectAsStateWithLifecycle()
+        val googleSignInError by viewModel.googleSignInError.collectAsStateWithLifecycle()
+        val isCloudRestoreInProgress by viewModel.isCloudRestoreInProgress.collectAsStateWithLifecycle()
+        val cloudActionNotice by viewModel.cloudActionNotice.collectAsStateWithLifecycle()
         val isQrScannerOpen by viewModel.isQrScannerOpen.collectAsStateWithLifecycle()
         val isSmsImportDialogOpen by viewModel.isSmsImportDialogOpen.collectAsStateWithLifecycle()
         val detectedSmsTransactions by viewModel.detectedSmsTransactions.collectAsStateWithLifecycle()
         val isScanningSms by viewModel.isScanningSms.collectAsStateWithLifecycle()
-        val isFirstTimeLoginPromptOpen by viewModel.isFirstTimeLoginPromptOpen.collectAsStateWithLifecycle()
 
-        // System Account Picker launcher for Android native account dialog
-        val systemAccountPickerLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            if (result.resultCode == android.app.Activity.RESULT_OK) {
-                val email = result.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
-                if (!email.isNullOrBlank()) {
-                    if (isFirstTimeLoginPromptOpen) {
-                        viewModel.completeFirstTimeLogin(email, null)
-                    } else {
-                        viewModel.selectGoogleAccount(email, null)
-                    }
-                }
+        val launchSystemAccountPickerFallback = {
+            try {
+                viewModel.beginExternalAuthFlow()
+                systemAccountPickerLauncher.launch(viewModel.getSystemAccountPickerIntent())
+            } catch (_: Exception) {
+                viewModel.endExternalAuthFlow()
+                viewModel.openGoogleAccountChooser()
+            }
+        }
+
+        val launchGoogleAuthFlow = {
+            viewModel.signInWithGoogle(activity) {
+                launchSystemAccountPickerFallback()
             }
         }
 
@@ -233,6 +320,10 @@ fun ExpenseTrackerApp(
         val p2pContacts by viewModel.p2pContacts.collectAsStateWithLifecycle()
         val selectedAccountId by viewModel.selectedAccountId.collectAsStateWithLifecycle()
         val smsSyncSuccessMessage by viewModel.smsSyncSuccessMessage.collectAsStateWithLifecycle()
+        val localBackups by viewModel.localBackups.collectAsStateWithLifecycle()
+        val lastBackupResult by viewModel.lastBackupResult.collectAsStateWithLifecycle()
+        val isBackupInProgress by viewModel.isBackupInProgress.collectAsStateWithLifecycle()
+        val isRestoreInProgress by viewModel.isRestoreInProgress.collectAsStateWithLifecycle()
         val snackbarHostState = remember { SnackbarHostState() }
 
         LaunchedEffect(smsSyncSuccessMessage) {
@@ -434,13 +525,48 @@ fun ExpenseTrackerApp(
             ) {
                 AnimatedContent(
                     targetState = currentScreen,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    transitionSpec = {
+                        val isForward = targetState.ordinal >= initialState.ordinal
+                        if (isForward) {
+                            (slideInHorizontally(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
+                            ) + fadeIn(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing)
+                            )).togetherWith(
+                                slideOutHorizontally(
+                                    animationSpec = tween(200, easing = FastOutLinearInEasing),
+                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
+                                ) + fadeOut(
+                                    animationSpec = tween(180, easing = FastOutLinearInEasing)
+                                )
+                            )
+                        } else {
+                            (slideInHorizontally(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
+                            ) + fadeIn(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing)
+                            )).togetherWith(
+                                slideOutHorizontally(
+                                    animationSpec = tween(200, easing = FastOutLinearInEasing),
+                                    targetOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
+                                ) + fadeOut(
+                                    animationSpec = tween(180, easing = FastOutLinearInEasing)
+                                )
+                            )
+                        }.using(
+                            SizeTransform(clip = false)
+                        )
+                    },
                     label = "screen_transition"
                 ) { targetScreen ->
                     when (targetScreen) {
                         NavDestination.DASHBOARD -> {
                             DashboardScreen(
                                 totalBalance = totalBalance,
+                                selectedAccountsTotalBalance = selectedAccountsTotalBalance,
+                                selectedBalanceAccountIds = selectedBalanceAccountIds,
                                 accountsWithBal = accountsWithBal,
                                 recentTransactions = allTransactions,
                                 monthlyReport = monthlyReport,
@@ -451,6 +577,9 @@ fun ExpenseTrackerApp(
                                 onToggleTheme = { viewModel.toggleTheme() },
                                 onOpenSecuritySettings = { viewModel.openSecurityDialog() },
                                 onOpenCloudSync = { viewModel.openCloudSyncDialog() },
+                                onToggleBalanceAccount = { accId -> viewModel.toggleDashboardBalanceAccount(accId) },
+                                onSetBalanceAccounts = { ids -> viewModel.setDashboardBalanceAccounts(ids) },
+                                onSelectAllBalanceAccounts = { viewModel.selectAllDashboardBalanceAccounts() },
                                 onAccountClick = { accId -> viewModel.openAccountDetails(accId) },
                                 onAddAccountClick = { viewModel.openAddAccount() },
                                 onAddTransactionClick = { viewModel.openAddTransaction() },
@@ -537,28 +666,40 @@ fun ExpenseTrackerApp(
                                 isAppLockEnabled = isAppLockEnabled,
                                 googleUser = googleUser,
                                 cloudSyncStatus = cloudSyncStatus,
+                                isCloudRestoreInProgress = isCloudRestoreInProgress,
+                                localBackups = localBackups,
+                                lastBackupResult = lastBackupResult,
+                                isBackupInProgress = isBackupInProgress,
+                                isRestoreInProgress = isRestoreInProgress,
                                 onSetThemeMode = { isDark -> viewModel.setThemeMode(isDark) },
                                 onSelectTheme = { themeId -> viewModel.setAppTheme(themeId) },
                                 onAddAccountClick = { viewModel.openAddAccount() },
                                 onAccountClick = { accId -> viewModel.openAccountDetails(accId) },
                                 onOpenSecuritySettings = { viewModel.openSecurityDialog() },
-                                onSignInGoogle = { viewModel.openGoogleAccountChooser() },
+                                onSignInGoogle = { launchGoogleAuthFlow() },
                                 onSignOutGoogle = { viewModel.signOutGoogle() },
-                                onSyncNow = { viewModel.triggerCloudSync() },
-                                onRestoreBackup = { viewModel.restoreCloudBackup() },
+                                onSyncNow = { viewModel.triggerCloudSync(activity) },
+                                onRestoreBackup = { viewModel.restoreCloudBackup(activity) },
+                                onAuthorizeDrive = { viewModel.authorizeGoogleDriveAccess(activity) },
+                                onExportLocalBackup = { viewModel.exportLocalBackup() },
+                                onRestoreLocalBackupFile = { file -> viewModel.restoreLocalBackup(file) },
+                                onRestoreFromUri = { uri -> viewModel.restoreBackupFromUri(uri) },
+                                onDismissBackupResult = { viewModel.dismissBackupResult() },
                                 onDeleteMultipleAccounts = { accs -> viewModel.confirmDeleteMultipleAccounts(accs) }
                             )
                         }
                     }
                 }
 
-                // Add / Edit Transaction Bottom Sheet
+                // Add / Edit Transaction Full-Screen Dialog (automatically resumes when switching between apps)
                 if (isTransactionSheetOpen) {
                     AddEditTransactionSheet(
                         accounts = accountsWithBal,
                         editingTransaction = editingTransaction,
                         preselectedAccountId = selectedAccountId,
-                        onDismiss = { viewModel.closeTransactionSheet() },
+                        initialDraft = transactionDraft,
+                        onDraftChanged = { draft -> viewModel.updateTransactionDraft(draft) },
+                        onDismiss = { viewModel.discardTransactionDraft() },
                         onSave = { id, accId, amt, type, cat, note, ts, payApp, receiptUri, receiverContact ->
                             viewModel.saveTransaction(id, accId, amt, type, cat, note, ts, payApp, receiptUri, receiverContact)
                         },
@@ -628,35 +769,56 @@ fun ExpenseTrackerApp(
                     )
                 }
 
-                // Google Cloud Sync Dialog
+                // Google Cloud Sync & Sign In Dialog
                 if (isCloudSyncDialogOpen) {
-                    CloudSyncDialog(
+                    SignInPageDialog(
                         currentUser = googleUser,
+                        accounts = availableGoogleAccounts,
                         syncStatus = cloudSyncStatus,
                         isAutoSyncEnabled = isAutoSyncEnabled,
-                        onDismiss = { viewModel.closeCloudSyncDialog() },
-                        onSignInClick = {
-                            viewModel.openGoogleAccountChooser()
+                        onSelectAccount = { email, displayName ->
+                            viewModel.selectGoogleAccount(email, displayName, activity)
                         },
-                        onSignOutClick = { viewModel.signOutGoogle() },
-                        onSyncNowClick = { viewModel.triggerCloudSync() },
-                        onRestoreClick = { viewModel.restoreCloudBackup() },
-                        onToggleAutoSync = { enabled -> viewModel.toggleAutoSync(enabled) }
+                        onLaunchSystemPicker = { launchSystemAccountPickerFallback() },
+                        onSignInWithGoogle = { launchGoogleAuthFlow() },
+                        isSigningIn = isGoogleSigningIn,
+                        isRestoring = isCloudRestoreInProgress,
+                        signInError = googleSignInError,
+                        actionNotice = cloudActionNotice,
+                        onDismissNotice = { viewModel.clearCloudActionNotice() },
+                        onAuthorizeDrive = { viewModel.authorizeGoogleDriveAccess(activity) },
+                        onSyncNow = { viewModel.triggerCloudSync(activity) },
+                        onRestoreBackup = { viewModel.restoreCloudBackup(activity) },
+                        onToggleAutoSync = { enabled -> viewModel.toggleAutoSync(enabled) },
+                        onSignOut = { viewModel.signOutGoogle() },
+                        onDismiss = { viewModel.closeCloudSyncDialog() },
+                        onOpenLocalBackup = {
+                            viewModel.closeCloudSyncDialog()
+                            viewModel.navigateTo(NavDestination.SETTINGS)
+                        },
+                        onExportLocalBackup = { viewModel.exportLocalBackup() },
+                        isFirstTime = false
                     )
                 }
 
-                // Google Account Selection Dialog (Prompts user to select an account from device)
+                // Google "Choose an account" Sheet (fallback / device account chooser)
                 if (isAccountChooserOpen) {
                     GoogleAccountChooserDialog(
                         accounts = availableGoogleAccounts,
                         onSelectAccount = { email, displayName ->
-                            viewModel.selectGoogleAccount(email, displayName)
+                            if (isFirstTimeLoginPromptOpen) {
+                                viewModel.completeFirstTimeLogin(email, displayName, activity)
+                            } else {
+                                viewModel.selectGoogleAccount(email, displayName, activity)
+                            }
                         },
                         onLaunchSystemPicker = {
                             try {
+                                viewModel.beginExternalAuthFlow()
                                 systemAccountPickerLauncher.launch(viewModel.getSystemAccountPickerIntent())
-                            } catch (e: Exception) {
-                                // Graceful fallback if system chooser intent is unavailable
+                            } catch (_: Exception) {
+                                viewModel.endExternalAuthFlow()
+                                // Stay in chooser so user can enter email manually if system picker is unavailable
                             }
                         },
                         onDismiss = { viewModel.closeGoogleAccountChooser() }
@@ -694,23 +856,35 @@ fun ExpenseTrackerApp(
                     )
                 }
 
-                // First-time Google Login Onboarding Dialog
+                // First-time Login Onboarding Dialog
                 if (isFirstTimeLoginPromptOpen) {
-                    FirstTimeGoogleLoginDialog(
+                    SignInPageDialog(
+                        currentUser = googleUser,
                         accounts = availableGoogleAccounts,
+                        syncStatus = cloudSyncStatus,
+                        isAutoSyncEnabled = isAutoSyncEnabled,
                         onSelectAccount = { email, displayName ->
-                            viewModel.completeFirstTimeLogin(email, displayName)
+                            viewModel.completeFirstTimeLogin(email, displayName, activity)
                         },
-                        onLaunchSystemPicker = {
-                            try {
-                                systemAccountPickerLauncher.launch(viewModel.getSystemAccountPickerIntent())
-                            } catch (e: Exception) {
-                                // Graceful fallback if system chooser intent is unavailable
-                            }
-                        },
-                        onSkip = {
+                        onLaunchSystemPicker = { launchSystemAccountPickerFallback() },
+                        onSignInWithGoogle = { launchGoogleAuthFlow() },
+                        isSigningIn = isGoogleSigningIn,
+                        isRestoring = isCloudRestoreInProgress,
+                        signInError = googleSignInError,
+                        actionNotice = cloudActionNotice,
+                        onDismissNotice = { viewModel.clearCloudActionNotice() },
+                        onAuthorizeDrive = { viewModel.authorizeGoogleDriveAccess(activity) },
+                        onSyncNow = { viewModel.triggerCloudSync(activity) },
+                        onRestoreBackup = { viewModel.restoreCloudBackup(activity) },
+                        onToggleAutoSync = { enabled -> viewModel.toggleAutoSync(enabled) },
+                        onSignOut = { viewModel.signOutGoogle() },
+                        onDismiss = { viewModel.skipFirstTimeLogin() },
+                        onOpenLocalBackup = {
                             viewModel.skipFirstTimeLogin()
-                        }
+                            viewModel.navigateTo(NavDestination.SETTINGS)
+                        },
+                        onExportLocalBackup = { viewModel.exportLocalBackup() },
+                        isFirstTime = true
                     )
                 }
             }

@@ -25,17 +25,21 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -115,6 +119,7 @@ fun AccountDetailScreen(
 
     var isSelectionMode by remember { mutableStateOf(false) }
     val selectedTxnIds = remember { mutableStateListOf<Long>() }
+    var isTypeDropdownExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -374,44 +379,104 @@ fun AccountDetailScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Single-line Filter Boxes: All, Debits (Expenses), Credits (Income)
-                    Row(
+                    // Clean Type Filter Dropdown
+                    val typeLabel = when (typeFilter) {
+                        TransactionType.CREDIT -> "Income (+)"
+                        TransactionType.DEBIT -> "Expenses (-)"
+                        null -> "All Transactions (${accountWithBal.transactionCount})"
+                    }
+
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("account_type_filter_row"),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .testTag("account_type_filter_row")
                     ) {
-                        SingleLineFilterBox(
-                            title = "All (${accountWithBal.transactionCount})",
-                            isSelected = typeFilter == null,
-                            selectedColor = MaterialTheme.colorScheme.primary,
-                            onClick = { onTypeFilterChange(null) },
-                            modifier = Modifier.weight(1f)
+                        FilterDropdownBox(
+                            label = "Filter Transactions by Type",
+                            selectedValue = typeLabel,
+                            isActive = typeFilter != null,
+                            isExpanded = isTypeDropdownExpanded,
+                            onClick = { isTypeDropdownExpanded = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("account_type_filter_dropdown")
                         )
-
-                        SingleLineFilterBox(
-                            title = "Income",
-                            isSelected = typeFilter == TransactionType.CREDIT,
-                            selectedColor = IncomeGreen,
-                            icon = Icons.AutoMirrored.Filled.TrendingUp,
-                            onClick = { onTypeFilterChange(TransactionType.CREDIT) },
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        SingleLineFilterBox(
-                            title = "Expenses",
-                            isSelected = typeFilter == TransactionType.DEBIT,
-                            selectedColor = ExpenseRed,
-                            icon = Icons.AutoMirrored.Filled.TrendingDown,
-                            onClick = { onTypeFilterChange(TransactionType.DEBIT) },
-                            modifier = Modifier.weight(1f)
-                        )
+                        DropdownMenu(
+                            expanded = isTypeDropdownExpanded,
+                            onDismissRequest = { isTypeDropdownExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "All Transactions (${accountWithBal.transactionCount})",
+                                        fontWeight = if (typeFilter == null) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                trailingIcon = if (typeFilter == null) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    onTypeFilterChange(null)
+                                    isTypeDropdownExpanded = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Income (Credits +)",
+                                        fontWeight = if (typeFilter == TransactionType.CREDIT) FontWeight.Bold else FontWeight.Normal,
+                                        color = IncomeGreen
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.TrendingUp,
+                                        contentDescription = null,
+                                        tint = IncomeGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = if (typeFilter == TransactionType.CREDIT) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, tint = IncomeGreen, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    onTypeFilterChange(TransactionType.CREDIT)
+                                    isTypeDropdownExpanded = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Expenses (Debits -)",
+                                        fontWeight = if (typeFilter == TransactionType.DEBIT) FontWeight.Bold else FontWeight.Normal,
+                                        color = ExpenseRed
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.TrendingDown,
+                                        contentDescription = null,
+                                        tint = ExpenseRed,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = if (typeFilter == TransactionType.DEBIT) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, tint = ExpenseRed, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    onTypeFilterChange(TransactionType.DEBIT)
+                                    isTypeDropdownExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            // Transaction History Header & Multi-Select Action
+            // Transaction History Header & Icon-Only Multi-Select Action
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -428,23 +493,38 @@ fun AccountDetailScreen(
                     )
 
                     if (transactions.isNotEmpty()) {
-                        TextButton(
+                        Surface(
                             onClick = {
                                 isSelectionMode = !isSelectionMode
                                 selectedTxnIds.clear()
-                            }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelectionMode) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            },
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isSelectionMode) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("account_toggle_txn_selection_mode")
                         ) {
-                            Icon(
-                                imageVector = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isSelectionMode) "Done" else "Select",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
+                                    contentDescription = if (isSelectionMode) "Exit selection mode" else "Select transactions",
+                                    tint = if (isSelectionMode) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

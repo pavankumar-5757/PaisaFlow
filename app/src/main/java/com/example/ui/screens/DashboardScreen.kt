@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -22,10 +27,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -38,20 +45,30 @@ import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +86,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -87,6 +105,7 @@ import com.example.data.model.PredefinedBanks
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionWithAccount
 import com.example.ui.components.AccountBrandBadge
+import com.example.ui.components.SelectBalanceAccountsDialog
 import com.example.ui.components.TransactionRow
 import com.example.ui.components.UserProfileAvatar
 import com.example.ui.theme.ExpenseRed
@@ -117,10 +136,20 @@ fun DashboardScreen(
     onViewAllTransactions: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onSyncSmsClick: () -> Unit = {},
+    selectedAccountsTotalBalance: Double = totalBalance,
+    selectedBalanceAccountIds: Set<Long> = emptySet(),
+    onToggleBalanceAccount: (Long) -> Unit = {},
+    onSetBalanceAccounts: (Set<Long>) -> Unit = {},
+    onSelectAllBalanceAccounts: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val thisMonthIncome = monthlyReport?.totalIncome ?: 0.0
     val thisMonthExpense = monthlyReport?.totalExpense ?: 0.0
+
+    var showSelectBalanceAccountsDialog by remember { mutableStateOf(false) }
+    var isBalanceDropdownExpanded by remember { mutableStateOf(false) }
+    val isBalanceFiltered = selectedBalanceAccountIds.isNotEmpty()
+    val displayedBalance = if (isBalanceFiltered) selectedAccountsTotalBalance else totalBalance
 
     // Pair up accounts so each horizontal swipe displays exactly 2 bank accounts
     val accountPairs = remember(accountsWithBal) {
@@ -218,16 +247,29 @@ fun DashboardScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (cloudSyncStatus is CloudSyncStatus.Syncing) Icons.Default.Sync else Icons.Default.CloudDone,
+                                    imageVector = when (cloudSyncStatus) {
+                                        is CloudSyncStatus.Syncing -> Icons.Default.Sync
+                                        is CloudSyncStatus.Synced -> Icons.Default.CloudDone
+                                        else -> Icons.Default.CloudSync
+                                    },
                                     contentDescription = "Cloud Sync Status",
-                                    tint = if (cloudSyncStatus is CloudSyncStatus.Synced) IncomeGreen else MaterialTheme.colorScheme.primary,
+                                    tint = when (cloudSyncStatus) {
+                                        is CloudSyncStatus.Synced -> IncomeGreen
+                                        is CloudSyncStatus.Error -> ExpenseRed
+                                        else -> MaterialTheme.colorScheme.primary
+                                    },
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = if (cloudSyncStatus is CloudSyncStatus.Syncing) "Syncing" else "Synced",
+                                    text = when (cloudSyncStatus) {
+                                        is CloudSyncStatus.Syncing -> "Syncing"
+                                        is CloudSyncStatus.Synced -> "Synced"
+                                        is CloudSyncStatus.Error -> "Sync Error"
+                                        is CloudSyncStatus.Idle -> "Cloud"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (cloudSyncStatus is CloudSyncStatus.Error) ExpenseRed else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -236,13 +278,13 @@ fun DashboardScreen(
             }
 
             // =========================================================================
-            // TILE 1: TOTAL BALANCE IN ALL BANK ACCOUNTS (JUST SHOW TOTAL BALANCE)
+            // TILE 1: TOTAL BALANCE (ALL OR SELECTED BANK ACCOUNTS)
             // =========================================================================
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(totalBalanceHeight)
+                        .heightIn(min = totalBalanceHeight)
                         .testTag("total_balance_tile"),
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.Transparent),
@@ -250,7 +292,8 @@ fun DashboardScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
+                            .heightIn(min = totalBalanceHeight)
                             .background(
                                 brush = Brush.linearGradient(
                                     colors = listOf(
@@ -261,65 +304,282 @@ fun DashboardScreen(
                             )
                             .border(
                                 width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                color = if (isBalanceFiltered) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                },
                                 shape = RoundedCornerShape(22.dp)
                             )
                             .padding(horizontal = 20.dp, vertical = 14.dp)
                     ) {
                         Column(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.Center
                         ) {
+                            // Header Row: Label + Select Accounts Button
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .background(
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
-                                            CircleShape
-                                        ),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccountBalance,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .background(
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountBalance,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isBalanceFiltered) {
+                                            "SELECTED BALANCE (${selectedBalanceAccountIds.size}/${accountsWithBal.size})"
+                                        } else {
+                                            "TOTAL BALANCE"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            letterSpacing = 1.1.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (isBalanceFiltered) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        minLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("total_balance_label")
                                     )
                                 }
-                                Text(
-                                    text = "TOTAL BALANCE",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        letterSpacing = 1.2.sp,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    minLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+
+                                if (accountsWithBal.isNotEmpty()) {
+                                    Box {
+                                        Surface(
+                                            onClick = { isBalanceDropdownExpanded = true },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isBalanceFiltered) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                            },
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                if (isBalanceFiltered) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                                }
+                                            ),
+                                            modifier = Modifier.testTag("select_balance_accounts_btn")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Tune,
+                                                    contentDescription = "Filter bank accounts for total balance",
+                                                    tint = if (isBalanceFiltered) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.primary
+                                                    },
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = if (isBalanceFiltered) {
+                                                        "${selectedBalanceAccountIds.size} of ${accountsWithBal.size}"
+                                                    } else {
+                                                        "All (${accountsWithBal.size})"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = if (isBalanceFiltered) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Icon(
+                                                    imageVector = if (isBalanceDropdownExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = null,
+                                                    tint = if (isBalanceFiltered) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+
+                                        DropdownMenu(
+                                            expanded = isBalanceDropdownExpanded,
+                                            onDismissRequest = { isBalanceDropdownExpanded = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "All Accounts (${CurrencyUtils.formatInr(totalBalance, showDecimals = false)})",
+                                                        fontWeight = if (!isBalanceFiltered) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.AccountBalance,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                trailingIcon = if (!isBalanceFiltered) {
+                                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                                } else null,
+                                                onClick = {
+                                                    onSelectAllBalanceAccounts()
+                                                    isBalanceDropdownExpanded = false
+                                                }
+                                            )
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                            accountsWithBal.forEach { accWithBal ->
+                                                val acc = accWithBal.account
+                                                val isSelected = if (isBalanceFiltered) acc.id in selectedBalanceAccountIds else true
+                                                val label = PredefinedBanks.getShortcut(acc.name, acc.type)
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Column {
+                                                            Text(
+                                                                text = label,
+                                                                fontWeight = if (acc.id in selectedBalanceAccountIds) FontWeight.Bold else FontWeight.Normal
+                                                            )
+                                                            Text(
+                                                                text = CurrencyUtils.formatInr(accWithBal.currentBalance, showDecimals = false),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    },
+                                                    leadingIcon = {
+                                                        AccountBrandBadge(
+                                                            accountName = acc.name,
+                                                            accountType = acc.type,
+                                                            colorHex = acc.colorHex,
+                                                            size = 20.dp,
+                                                            showUserIndicator = false
+                                                        )
+                                                    },
+                                                    trailingIcon = if (isSelected) {
+                                                        {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Check,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    } else null,
+                                                    onClick = {
+                                                        onToggleBalanceAccount(acc.id)
+                                                    }
+                                                )
+                                            }
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Choose Accounts...",
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Tune,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    isBalanceDropdownExpanded = false
+                                                    showSelectBalanceAccountsDialog = true
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = CurrencyUtils.formatInr(totalBalance),
+                                text = CurrencyUtils.formatInr(displayedBalance),
                                 style = MaterialTheme.typography.headlineLarge.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 32.sp,
                                     letterSpacing = (-0.5).sp
                                 ),
-                                color = if (totalBalance < 0) ExpenseRed else MaterialTheme.colorScheme.onSurface,
+                                color = if (displayedBalance < 0) ExpenseRed else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 minLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("total_balance_text")
                             )
+
+                            // Secondary line showing All Accounts comparison + quick Reset when filtered
+                            AnimatedVisibility(visible = isBalanceFiltered) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "All ${accountsWithBal.size} accounts: ${CurrencyUtils.formatInr(totalBalance)}",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("all_accounts_reference_balance")
+                                    )
+                                    Text(
+                                        text = "Show All",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onSelectAllBalanceAccounts() }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .testTag("reset_balance_selection_btn")
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -446,6 +706,13 @@ fun DashboardScreen(
                         }
                     } else {
                         val pagerState = rememberPagerState(pageCount = { accountPairs.size })
+                        val pagerFlingBehavior = PagerDefaults.flingBehavior(
+                            state = pagerState,
+                            snapAnimationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
 
                         HorizontalPager(
                             state = pagerState,
@@ -455,7 +722,7 @@ fun DashboardScreen(
                                 .testTag("bank_accounts_pager"),
                             pageSpacing = 10.dp,
                             beyondViewportPageCount = 1,
-                            flingBehavior = PagerDefaults.flingBehavior(state = pagerState),
+                            flingBehavior = pagerFlingBehavior,
                             key = { pageIndex ->
                                 val pair = accountPairs.getOrNull(pageIndex)
                                 if (pair != null) {
@@ -470,15 +737,15 @@ fun DashboardScreen(
                             val pair = accountPairs[pageIndex]
 
                             Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .height(IntrinsicSize.Min),
+                                modifier = Modifier.fillMaxSize(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 // First Bank Account in the pair
                                 BankTileItem(
                                     accountWithBal = pair[0],
                                     onClick = { onAccountClick(pair[0].account.id) },
+                                    isFilterActive = isBalanceFiltered,
+                                    isIncludedInTotal = !isBalanceFiltered || pair[0].account.id in selectedBalanceAccountIds,
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
@@ -489,6 +756,8 @@ fun DashboardScreen(
                                     BankTileItem(
                                         accountWithBal = pair[1],
                                         onClick = { onAccountClick(pair[1].account.id) },
+                                        isFilterActive = isBalanceFiltered,
+                                        isIncludedInTotal = !isBalanceFiltered || pair[1].account.id in selectedBalanceAccountIds,
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight()
@@ -505,7 +774,7 @@ fun DashboardScreen(
                             }
                         }
 
-                        // Page Dots Indicator (if more than 1 swipe page)
+                        // Page Dots Indicator with smooth animated pill indicator
                         if (accountPairs.size > 1) {
                             Row(
                                 modifier = Modifier
@@ -516,15 +785,27 @@ fun DashboardScreen(
                             ) {
                                 repeat(accountPairs.size) { iteration ->
                                     val isSelected = pagerState.currentPage == iteration
+                                    val dotWidth by animateDpAsState(
+                                        targetValue = if (isSelected) 16.dp else 6.dp,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        ),
+                                        label = "dot_width"
+                                    )
+                                    val dotColor by animateColorAsState(
+                                        targetValue = if (isSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        animationSpec = tween(150),
+                                        label = "dot_color"
+                                    )
                                     Box(
                                         modifier = Modifier
                                             .padding(horizontal = 3.dp)
-                                            .size(if (isSelected) 8.dp else 6.dp)
+                                            .height(6.dp)
+                                            .width(dotWidth)
                                             .clip(CircleShape)
-                                            .background(
-                                                if (isSelected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outlineVariant
-                                            )
+                                            .background(dotColor)
                                     )
                                 }
                             }
@@ -647,6 +928,15 @@ fun DashboardScreen(
                 }
             }
         }
+
+        if (showSelectBalanceAccountsDialog) {
+            SelectBalanceAccountsDialog(
+                accountsWithBal = accountsWithBal,
+                selectedAccountIds = selectedBalanceAccountIds,
+                onApply = { selectedIds -> onSetBalanceAccounts(selectedIds) },
+                onDismiss = { showSelectBalanceAccountsDialog = false }
+            )
+        }
     }
 
 /**
@@ -656,6 +946,8 @@ fun DashboardScreen(
 fun BankTileItem(
     accountWithBal: AccountWithBalance,
     onClick: () -> Unit,
+    isFilterActive: Boolean = false,
+    isIncludedInTotal: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val account = accountWithBal.account
@@ -678,14 +970,20 @@ fun BankTileItem(
 
     Card(
         onClick = onClick,
-        modifier = modifier.testTag("bank_tile_${account.id}"),
+        modifier = modifier
+            .alpha(if (isFilterActive && !isIncludedInTotal) 0.68f else 1f)
+            .testTag("bank_tile_${account.id}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant
+            width = if (isFilterActive && isIncludedInTotal) 1.5.dp else 1.dp,
+            color = if (isFilterActive && isIncludedInTotal) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isFilterActive && isIncludedInTotal) 2.dp else 1.dp)
     ) {
         Box(
             modifier = Modifier
@@ -710,28 +1008,43 @@ fun BankTileItem(
                         showUserIndicator = true
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                if (matchedPredefinedBank != null) MaterialTheme.colorScheme.surfaceVariant
-                                else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
-                                RoundedCornerShape(6.dp)
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = if (matchedPredefinedBank != null) {
-                                matchedPredefinedBank.shortCode
-                            } else {
-                                "USER • ${account.type.displayName.substringBefore(" ")}"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = if (matchedPredefinedBank != null) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                        if (isFilterActive && isIncludedInTotal) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Included in selected total balance",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .testTag("bank_tile_included_${account.id}")
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (matchedPredefinedBank != null) MaterialTheme.colorScheme.surfaceVariant
+                                    else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (matchedPredefinedBank != null) {
+                                    matchedPredefinedBank.shortCode
+                                } else {
+                                    "USER • ${account.type.displayName.substringBefore(" ")}"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = if (matchedPredefinedBank != null) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
                 }
 

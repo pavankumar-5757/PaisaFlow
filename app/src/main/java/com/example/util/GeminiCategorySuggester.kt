@@ -23,20 +23,20 @@ data class CategorySuggestion(
 
 object GeminiCategorySuggester {
     private const val TAG = "GeminiCategorySuggester"
-    private const val MODEL = "gemini-3.5-flash"
+    private const val MODEL = "gemini-3.8-flash"
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent"
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(60, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
 
     /**
-     * Suggests the best category for a transaction using Gemini 3.5 Flash,
-     * with graceful local fallback if API key is absent or network fails.
+     * Suggests the best category for a payment reason using Gemini AI,
+     * with an immediate intelligent fallback classifier.
      */
     suspend fun suggestCategory(
         merchantOrDescription: String,
@@ -45,7 +45,7 @@ object GeminiCategorySuggester {
         val query = merchantOrDescription.trim()
         if (query.isBlank()) {
             val defaultCat = if (transactionType == TransactionType.DEBIT) {
-                CategoryConstants.expenseCategories.first().name
+                CategoryConstants.expenseCategories.first { it.name == "Food & Dining" }.name
             } else {
                 CategoryConstants.incomeCategories.first().name
             }
@@ -57,16 +57,22 @@ object GeminiCategorySuggester {
             )
         }
 
+        // 1. First, check fast semantic heuristic for instantaneous categorization
+        val fastMatch = localClassify(query, transactionType)
+        if (fastMatch.confidence == "High") {
+            // Highly confident match (e.g. "food", "dinner", "pizza", "swiggy", "uber", etc.)
+            return@withContext fastMatch
+        }
+
+        // 2. If ambiguous or medium confidence, consult Gemini 3.8 Flash if API key is present
         val apiKey = try {
             BuildConfig.GEMINI_API_KEY
         } catch (e: Throwable) {
             ""
         }
 
-        // If no real API key is configured, use local intelligent heuristic fallback
         if (apiKey.isBlank() || apiKey == "MY_GEMINI_API_KEY") {
-            Log.d(TAG, "Gemini API key is placeholder or empty; using local heuristic classifier")
-            return@withContext localClassify(query, transactionType)
+            return@withContext fastMatch
         }
 
         try {
@@ -77,18 +83,25 @@ object GeminiCategorySuggester {
             }
 
             val prompt = """
-                You are a smart financial categorization assistant for an expense tracker.
-                Given a merchant name or transaction description, determine the single most accurate category from the following allowed categories list:
+                You are a smart financial categorization assistant for an Indian expense tracker app.
+                Given the payment reason or merchant note, determine the single most accurate category from the following allowed default list:
                 ${availableCategories.joinToString(", ")}
 
-                Merchant / Description: "$query"
+                Payment Reason / Description: "$query"
                 Transaction Type: ${transactionType.name}
+
+                Rules:
+                - If the reason is related to food, dining, meals, beverages, restaurants, or snacks, ALWAYS pick "Food & Dining".
+                - If it is supermarket, vegetables, provisions, fruits, or groceries, pick "Groceries".
+                - If it is travel, cabs, auto, fuel, petrol, toll, or transit, pick "Transport & Fuel".
+                - If it is online or offline goods, apparel, or electronics, pick "Shopping".
+                - Pick strictly from the allowed list.
 
                 Respond ONLY with a JSON object in this exact format:
                 {
                   "category": "<Exact category name from the allowed list>",
                   "confidence": "High" | "Medium" | "Low",
-                  "reasoning": "<Short explanation, max 10 words>"
+                  "reasoning": "<Short explanation, max 8 words>"
                 }
             """.trimIndent()
 
@@ -121,7 +134,7 @@ object GeminiCategorySuggester {
 
             if (!response.isSuccessful || responseBody.isNullOrBlank()) {
                 Log.w(TAG, "Gemini API failed with code ${response.code}: $responseBody")
-                return@withContext localClassify(query, transactionType)
+                return@withContext fastMatch
             }
 
             val jsonResponse = JSONObject(responseBody)
@@ -136,9 +149,9 @@ object GeminiCategorySuggester {
                 val parsedObj = JSONObject(cleanedText)
                 val rawCategory = parsedObj.optString("category")
                 val confidence = parsedObj.optString("confidence", "High")
-                val reasoning = parsedObj.optString("reasoning", "Classified by Gemini AI")
+                val reasoning = parsedObj.optString("reasoning", "Categorized by Gemini AI")
 
-                // Match with known categories
+                // Match with known allowed categories
                 val matched = availableCategories.firstOrNull { it.equals(rawCategory, ignoreCase = true) }
                     ?: availableCategories.firstOrNull { rawCategory.contains(it, ignoreCase = true) }
                     ?: CategoryConstants.allCategories.firstOrNull { it.name.equals(rawCategory, ignoreCase = true) }?.name
@@ -153,125 +166,216 @@ object GeminiCategorySuggester {
                 }
             }
 
-            // If parsing had no direct match, fallback locally
-            localClassify(query, transactionType)
+            fastMatch
         } catch (e: Exception) {
             Log.e(TAG, "Error in Gemini API category suggestion", e)
-            localClassify(query, transactionType)
+            fastMatch
         }
     }
 
     /**
-     * Offline heuristic classifier as fallback when Gemini API key is missing or offline.
+     * Comprehensive semantic heuristic classifier to ensure instant, accurate categorization
+     * from the default categories list.
      */
     fun localClassify(text: String, type: TransactionType): CategorySuggestion {
-        val lower = text.lowercase()
+        val lower = text.lowercase().trim()
 
         if (type == TransactionType.CREDIT) {
             return when {
-                lower.contains("salary") || lower.contains("payroll") || lower.contains("wages") || lower.contains("stipend") ->
-                    CategorySuggestion("Salary", "High", "Salary or payroll identified", false)
-                lower.contains("cashback") || lower.contains("reward") || lower.contains("refund") ->
-                    CategorySuggestion("Cashback & Refunds", "High", "Reward or refund identified", false)
-                lower.contains("dividend") || lower.contains("interest") || lower.contains("mutual fund") || lower.contains("stock") || lower.contains("crypto") ->
-                    CategorySuggestion("Investments", "High", "Investment return identified", false)
-                lower.contains("freelance") || lower.contains("client") || lower.contains("invoice") || lower.contains("consulting") ->
-                    CategorySuggestion("Freelance / Business", "High", "Freelance or business earning", false)
-                lower.contains("gift") || lower.contains("birthday") || lower.contains("prize") ->
-                    CategorySuggestion("Gifts & Grants", "High", "Gift or grant identified", false)
-                lower.contains("p2p") || lower.contains("received from") || lower.contains("sent by") ->
-                    CategorySuggestion("P2P (Received)", "High", "P2P transfer received", false)
+                lower.containsWord("salary") || lower.containsWord("payroll") || lower.containsWord("wages") ||
+                        lower.containsWord("stipend") || lower.containsWord("paycheck") ->
+                    CategorySuggestion("Salary", "High", "Salary or payroll identified", true)
+
+                lower.containsWord("cashback") || lower.containsWord("reward") || lower.containsWord("refund") ||
+                        lower.containsWord("reimbursement") || lower.containsWord("discount") ->
+                    CategorySuggestion("Cashback & Refunds", "High", "Reward or refund identified", true)
+
+                lower.containsWord("dividend") || lower.containsWord("interest") || lower.contains("mutual fund") ||
+                        lower.containsWord("stock") || lower.containsWord("crypto") || lower.containsWord("trading") ||
+                        lower.containsWord("zerodha") || lower.containsWord("groww") ->
+                    CategorySuggestion("Investments", "High", "Investment return identified", true)
+
+                lower.containsWord("freelance") || lower.containsWord("client") || lower.containsWord("invoice") ||
+                        lower.containsWord("consulting") || lower.containsWord("contract") ->
+                    CategorySuggestion("Freelance / Business", "High", "Freelance or business earning", true)
+
+                lower.containsWord("gift") || lower.containsWord("birthday") || lower.containsWord("prize") ||
+                        lower.containsWord("shagun") || lower.containsWord("donation") ->
+                    CategorySuggestion("Gifts & Grants", "High", "Gift or grant identified", true)
+
+                lower.contains("p2p") || lower.contains("received from") || lower.contains("sent by") ||
+                        lower.containsWord("upi from") ->
+                    CategorySuggestion("P2P (Received)", "High", "P2P transfer received", true)
+
+                lower.contains("self transfer") || lower.contains("transfer from") ->
+                    CategorySuggestion("Self Transfer", "High", "Self account transfer", true)
+
                 else ->
-                    CategorySuggestion("Other Income", "Medium", "General credit/income", false)
+                    CategorySuggestion("Other Income", "Medium", "General credit/income", true)
             }
         }
 
         // DEBIT / Expenses
         return when {
-            // Food & Dining
-            lower.contains("swiggy") || lower.contains("zomato") || lower.contains("restaurant") ||
-                    lower.contains("cafe") || lower.contains("mcdonald") || lower.contains("starbucks") ||
-                    lower.contains("burger") || lower.contains("pizza") || lower.contains("domino") ||
-                    lower.contains("kfc") || lower.contains("subway") || lower.contains("dhabha") ||
-                    lower.contains("biryani") || lower.contains("tea") || lower.contains("coffee") ||
-                    lower.contains("bakery") || lower.contains("snack") || lower.contains("eats") ->
-                CategorySuggestion("Food & Dining", "High", "Food & dining merchant identified", false)
+            // Food & Dining: comprehensive coverage for food, meals, eating, dining, restaurants, cafes, snacks
+            isFoodAndDining(lower) ->
+                CategorySuggestion("Food & Dining", "High", "Food & dining reason identified", true)
 
-            // Groceries
-            lower.contains("blinkit") || lower.contains("zepto") || lower.contains("instamart") ||
-                    lower.contains("dmart") || lower.contains("bigbasket") || lower.contains("grocery") ||
-                    lower.contains("supermarket") || lower.contains("market") || lower.contains("vegetable") ||
-                    lower.contains("fruit") || lower.contains("milk") || lower.contains("nature's basket") ||
-                    lower.contains("more retail") || lower.contains("reliance fresh") || lower.contains("spencer") ->
-                CategorySuggestion("Groceries", "High", "Grocery merchant identified", false)
+            // Groceries: provisions, supermarkets, produce, daily essentials
+            isGroceries(lower) ->
+                CategorySuggestion("Groceries", "High", "Grocery item or store identified", true)
 
-            // Transport & Fuel
-            lower.contains("uber") || lower.contains("ola") || lower.contains("rapido") ||
-                    lower.contains("metro") || lower.contains("fuel") || lower.contains("petrol") ||
-                    lower.contains("diesel") || lower.contains("indian oil") || lower.contains("bharat petroleum") ||
-                    lower.contains("hpcl") || lower.contains("shell") || lower.contains("fastag") ||
-                    lower.contains("toll") || lower.contains("parking") || lower.contains("flight") ||
-                    lower.contains("irctc") || lower.contains("train") || lower.contains("railway") ||
-                    lower.contains("bus") || lower.contains("auto") ->
-                CategorySuggestion("Transport & Fuel", "High", "Travel or transport identified", false)
+            // Transport & Fuel: cabs, transit, fuel, vehicles, toll
+            isTransport(lower) ->
+                CategorySuggestion("Transport & Fuel", "High", "Travel or transport identified", true)
 
-            // Shopping
-            lower.contains("amazon") || lower.contains("flipkart") || lower.contains("myntra") ||
-                    lower.contains("ajio") || lower.contains("nykaa") || lower.contains("meesho") ||
-                    lower.contains("zara") || lower.contains("h&m") || lower.contains("clothing") ||
-                    lower.contains("shoes") || lower.contains("retail") || lower.contains("mall") ||
-                    lower.contains("electronics") || lower.contains("croma") || lower.contains("apple") ->
-                CategorySuggestion("Shopping", "High", "E-commerce or shopping identified", false)
+            // Bills & Utilities: recharges, telecom, electricity, piped gas, water
+            isBills(lower) ->
+                CategorySuggestion("Bills & Utilities", "High", "Utility or bill payment identified", true)
 
-            // Bills & Utilities
-            lower.contains("airtel") || lower.contains("jio") || lower.contains("vodafone") ||
-                    lower.contains("vi") || lower.contains("recharge") || lower.contains("electricity") ||
-                    lower.contains("power") || lower.contains("water") || lower.contains("bescom") ||
-                    lower.contains("gas") || lower.contains("broadband") || lower.contains("wifi") ||
-                    lower.contains("bill") || lower.contains("dth") || lower.contains("tata play") ->
-                CategorySuggestion("Bills & Utilities", "High", "Utility or bill payment identified", false)
+            // Rent & Housing: accommodations, rent, maintenance, home repairs
+            isHousing(lower) ->
+                CategorySuggestion("Rent & Housing", "High", "Housing or rent expense identified", true)
 
-            // Rent & Housing
-            lower.contains("rent") || lower.contains("landlord") || lower.contains("maintenance") ||
-                    lower.contains("society") || lower.contains("flat") || lower.contains("house") ||
-                    lower.contains("apartment") || lower.contains("furniture") || lower.contains("plumber") ->
-                CategorySuggestion("Rent & Housing", "High", "Housing or rent expense identified", false)
+            // Shopping: clothes, electronics, ecommerce, retail goods
+            isShopping(lower) ->
+                CategorySuggestion("Shopping", "High", "Shopping or purchase identified", true)
 
-            // Entertainment
-            lower.contains("netflix") || lower.contains("spotify") || lower.contains("prime video") ||
-                    lower.contains("hotstar") || lower.contains("bookmyshow") || lower.contains("pvr") ||
-                    lower.contains("inox") || lower.contains("movie") || lower.contains("cinema") ||
-                    lower.contains("game") || lower.contains("gaming") || lower.contains("steam") ||
-                    lower.contains("playstation") || lower.contains("youtube") || lower.contains("concert") ->
-                CategorySuggestion("Entertainment", "High", "Entertainment or subscription identified", false)
+            // Entertainment: movies, subscriptions, OTT, games, music, events
+            isEntertainment(lower) ->
+                CategorySuggestion("Entertainment", "High", "Entertainment or subscription identified", true)
 
-            // Health & Medical
-            lower.contains("apollo") || lower.contains("pharmacy") || lower.contains("medical") ||
-                    lower.contains("doctor") || lower.contains("hospital") || lower.contains("clinic") ||
-                    lower.contains("netmeds") || lower.contains("pharmeasy") || lower.contains("1mg") ||
-                    lower.contains("medicine") || lower.contains("lab") || lower.contains("diagnostics") ->
-                CategorySuggestion("Health & Medical", "High", "Healthcare or medicine identified", false)
+            // Health & Medical: medicine, clinic, doctor, hospital, diagnostics
+            isMedical(lower) ->
+                CategorySuggestion("Health & Medical", "High", "Healthcare or medicine identified", true)
 
-            // Education
-            lower.contains("tuition") || lower.contains("school") || lower.contains("college") ||
-                    lower.contains("university") || lower.contains("course") || lower.contains("udemy") ||
-                    lower.contains("coursera") || lower.contains("book") || lower.contains("fees") ||
-                    lower.contains("education") ->
-                CategorySuggestion("Education", "High", "Education or tuition fee identified", false)
+            // Education: school, college, tuition, courses, books
+            isEducation(lower) ->
+                CategorySuggestion("Education", "High", "Education or fee identified", true)
 
-            // Fitness & Sports
-            lower.contains("cult") || lower.contains("gym") || lower.contains("fitness") ||
-                    lower.contains("sports") || lower.contains("decathlon") || lower.contains("yoga") ||
-                    lower.contains("badminton") || lower.contains("swimming") || lower.contains("protein") ->
-                CategorySuggestion("Fitness & Sports", "High", "Fitness or sports identified", false)
+            // Fitness & Sports: gym, workout, sportswear, yoga, fitness
+            isFitness(lower) ->
+                CategorySuggestion("Fitness & Sports", "High", "Fitness or sports identified", true)
 
             // P2P / Transfer
             lower.contains("transfer to") || lower.contains("sent to") || lower.contains("paid to") ||
-                    lower.contains("p2p") || lower.contains("upi to") ->
-                CategorySuggestion("P2P (Normal / Transfer)", "High", "Person to person payment identified", false)
+                    lower.containsWord("p2p") || lower.contains("upi to") || lower.containsWord("splitwise") ->
+                CategorySuggestion("P2P (Normal / Transfer)", "High", "Person to person payment identified", true)
+
+            lower.contains("self transfer") || lower.contains("to my other account") ->
+                CategorySuggestion("Self Transfer", "High", "Self transfer identified", true)
 
             else ->
-                CategorySuggestion("Other Expense", "Low", "General debit expense", false)
+                CategorySuggestion("Other Expense", "Low", "General expense", true)
         }
+    }
+
+    private fun isFoodAndDining(lower: String): Boolean {
+        // Direct food indicators
+        val foodKeywords = listOf(
+            "food", "dining", "swiggy", "zomato", "restaurant", "cafe", "coffee", "tea", "chai",
+            "lunch", "dinner", "breakfast", "brunch", "supper", "snack", "snacks", "meal", "meals",
+            "pizza", "burger", "biryani", "mcdonald", "starbucks", "domino", "kfc", "subway",
+            "bakery", "cake", "pastry", "dessert", "icecream", "ice cream", "sushi", "noodles",
+            "pasta", "roll", "rolls", "shawarma", "falooda", "juice", "shake", "beverage",
+            "sweets", "mithai", "haldiram", "bikanervala", "dosa", "idli", "thali", "paneer",
+            "chicken", "mutton", "fish", "tiffin", "mess", "canteen", "dhaba", "barbeque",
+            "bbq", "eats", "treat", "party", "food court", "hotel dining", "eating", "eat",
+            "biscuit", "cookies", "donut", "doughnut", "waffle", "sandwich", "chaat", "samosa",
+            "momos", "roti", "curry", "paratha", "chole", "bhature", "bavarchis", "paradise"
+        )
+        return foodKeywords.any { lower.contains(it) }
+    }
+
+    private fun isGroceries(lower: String): Boolean {
+        val groceryKeywords = listOf(
+            "blinkit", "zepto", "instamart", "dmart", "bigbasket", "grocery", "groceries",
+            "supermarket", "vegetable", "vegetables", "sabzi", "fruit", "fruits", "milk",
+            "dairy", "bread", "eggs", "provision", "provisions", "ration", "nature's basket",
+            "more retail", "reliance fresh", "spencer", "kirana", "rice", "dal", "flour",
+            "atta", "oil", "spices", "raw food", "produce"
+        )
+        return groceryKeywords.any { lower.contains(it) }
+    }
+
+    private fun isTransport(lower: String): Boolean {
+        val transportKeywords = listOf(
+            "uber", "ola", "rapido", "metro", "fuel", "petrol", "diesel", "gas station",
+            "indian oil", "iocl", "bharat petroleum", "bpcl", "hpcl", "shell", "fastag",
+            "toll", "parking", "flight", "airline", "indigo", "air india", "irctc", "train",
+            "railway", "bus", "auto", "cab", "taxi", "commute", "rickshaw", "cng", "redbus",
+            "ticket", "fare"
+        )
+        return transportKeywords.any { lower.contains(it) }
+    }
+
+    private fun isBills(lower: String): Boolean {
+        val billKeywords = listOf(
+            "airtel", "jio", "vodafone", "vi", "bsnl", "recharge", "electricity", "power",
+            "electric", "water", "bescom", "tneb", "bill", "bills", "broadband", "wifi",
+            "internet", "dth", "tata play", "tata sky", "cylinder", "lpg", "piped gas",
+            "utility", "utilities", "postpaid", "prepaid"
+        )
+        return billKeywords.any { lower.contains(it) }
+    }
+
+    private fun isHousing(lower: String): Boolean {
+        val housingKeywords = listOf(
+            "rent", "landlord", "maintenance", "society", "flat", "house", "apartment",
+            "home", "room", "furniture", "plumber", "electrician", "maid", "housekeeping",
+            "carpenter", "repair", "repairs"
+        )
+        return housingKeywords.any { lower.contains(it) }
+    }
+
+    private fun isShopping(lower: String): Boolean {
+        val shoppingKeywords = listOf(
+            "amazon", "flipkart", "myntra", "ajio", "nykaa", "meesho", "tata cliq", "zara",
+            "h&m", "clothing", "clothes", "shirt", "pant", "tshirt", "dress", "shoes",
+            "footwear", "retail", "mall", "electronics", "croma", "reliance digital", "apple",
+            "gadget", "purchase", "shopping", "bought", "store", "apparel"
+        )
+        return shoppingKeywords.any { lower.contains(it) }
+    }
+
+    private fun isEntertainment(lower: String): Boolean {
+        val entertainmentKeywords = listOf(
+            "netflix", "spotify", "prime video", "hotstar", "disney", "bookmyshow", "pvr",
+            "inox", "movie", "movies", "cinema", "theatre", "game", "gaming", "steam",
+            "playstation", "ps5", "xbox", "youtube", "concert", "ott", "subscription",
+            "entertainment", "club", "outing"
+        )
+        return entertainmentKeywords.any { lower.contains(it) }
+    }
+
+    private fun isMedical(lower: String): Boolean {
+        val medicalKeywords = listOf(
+            "apollo", "pharmacy", "medical", "medicine", "medicines", "doctor", "hospital",
+            "clinic", "netmeds", "pharmeasy", "1mg", "lab", "diagnostics", "test", "dental",
+            "dentist", "eye", "glasses", "optical", "prescription", "health", "healthcare",
+            "chemist", "bandage", "tablet", "syrup"
+        )
+        return medicalKeywords.any { lower.contains(it) }
+    }
+
+    private fun isEducation(lower: String): Boolean {
+        val educationKeywords = listOf(
+            "tuition", "school", "college", "university", "course", "udemy", "coursera",
+            "book", "books", "fee", "fees", "education", "exam", "study", "coaching",
+            "academy", "training", "stationery"
+        )
+        return educationKeywords.any { lower.contains(it) }
+    }
+
+    private fun isFitness(lower: String): Boolean {
+        val fitnessKeywords = listOf(
+            "cult", "gym", "fitness", "sports", "decathlon", "yoga", "badminton", "swimming",
+            "protein", "supplement", "workout", "trainer", "fit", "exercise"
+        )
+        return fitnessKeywords.any { lower.contains(it) }
+    }
+
+    private fun String.containsWord(word: String): Boolean {
+        return this.split(Regex("[^a-zA-Z0-9]")).any { it.equals(word, ignoreCase = true) }
     }
 }

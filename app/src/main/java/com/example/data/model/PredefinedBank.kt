@@ -208,41 +208,7 @@ object PredefinedBanks {
 
         // 5. Explicit, ordered full-name detection
         // More specific multi-word bank names MUST be evaluated before simpler substrings
-        val orderedPatterns = listOf(
-            "State Bank of India" to "sbi",
-            "State Bank" to "sbi",
-            "Punjab National Bank" to "pnb",
-            "Kotak Mahindra Bank" to "kotak",
-            "Kotak" to "kotak",
-            "HDFC Bank" to "hdfc",
-            "HDFC" to "hdfc",
-            "ICICI Bank" to "icici",
-            "ICICI" to "icici",
-            "Axis Bank" to "axis",
-            "Bank of Baroda" to "bob",
-            "Baroda" to "bob",
-            "Canara Bank" to "canara",
-            "Canara" to "canara",
-            "Union Bank of India" to "union",
-            "Union Bank" to "union",
-            "Central Bank of India" to "central",
-            "Central Bank" to "central",
-            "IDFC FIRST Bank" to "idfc",
-            "IDFC First" to "idfc",
-            "IDFC" to "idfc",
-            "IndusInd Bank" to "indusind",
-            "IndusInd" to "indusind",
-            "Federal Bank" to "federal",
-            "Yes Bank" to "yes",
-            "Bank of India" to "boi",
-            "Indian Bank" to "indian_bank",
-            "Paytm Payments Bank" to "paytm",
-            "Paytm" to "paytm",
-            "Airtel Payments Bank" to "airtel",
-            "Airtel" to "airtel"
-        )
-
-        for ((pattern, targetId) in orderedPatterns) {
+        for ((pattern, targetId) in bankSearchPatterns) {
             if (trimmed.contains(pattern, ignoreCase = true)) {
                 list.find { it.id == targetId }?.let { return it }
             }
@@ -250,6 +216,40 @@ object PredefinedBanks {
 
         return null
     }
+
+    private val bankSearchPatterns = listOf(
+        "State Bank of India" to "sbi",
+        "State Bank" to "sbi",
+        "Punjab National Bank" to "pnb",
+        "Kotak Mahindra Bank" to "kotak",
+        "Kotak" to "kotak",
+        "HDFC Bank" to "hdfc",
+        "HDFC" to "hdfc",
+        "ICICI Bank" to "icici",
+        "ICICI" to "icici",
+        "Axis Bank" to "axis",
+        "Bank of Baroda" to "bob",
+        "Baroda" to "bob",
+        "Canara Bank" to "canara",
+        "Canara" to "canara",
+        "Union Bank of India" to "union",
+        "Union Bank" to "union",
+        "Central Bank of India" to "central",
+        "Central Bank" to "central",
+        "IDFC FIRST Bank" to "idfc",
+        "IDFC First" to "idfc",
+        "IDFC" to "idfc",
+        "IndusInd Bank" to "indusind",
+        "IndusInd" to "indusind",
+        "Federal Bank" to "federal",
+        "Yes Bank" to "yes",
+        "Bank of India" to "boi",
+        "Indian Bank" to "indian_bank",
+        "Paytm Payments Bank" to "paytm",
+        "Paytm" to "paytm",
+        "Airtel Payments Bank" to "airtel",
+        "Airtel" to "airtel"
+    )
 
     /**
      * Resolves a concise shortcut / abbreviated name for any bank account name.

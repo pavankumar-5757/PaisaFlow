@@ -1,6 +1,9 @@
 package com.example.ui.viewmodel
 
+import android.app.Activity
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.db.AppDatabase
@@ -16,18 +19,30 @@ import com.example.data.model.TransactionType
 import com.example.data.model.TransactionWithAccount
 import com.example.data.repository.ExpenseRepository
 import com.example.util.BankSmsReader
+import com.example.util.BackupExportResult
+import com.example.util.BackupFileInfo
+import com.example.util.BackupRestoreResult
 import com.example.util.BiometricAuthManager
 import com.example.util.BiometricCapability
+import com.example.util.CloudBackupActionResult
+import com.example.util.CloudRestoreActionResult
 import com.example.util.CloudSyncManager
 import com.example.util.CloudSyncStatus
+import com.example.util.DashboardPreferences
 import com.example.util.DateUtils
 import com.example.util.DeviceGoogleAccount
+import com.example.util.DriveIntentAuthResult
 import com.example.util.GoogleUserProfile
+import com.example.util.LocalBackupManager
 import com.example.util.OnboardingPreferences
 import com.example.util.ParsedBankTransaction
 import com.example.util.PendingSmsStore
 import com.example.util.SecurityPreferences
 import com.example.util.ThemePreferences
+import com.example.util.TransactionDraft
+import com.example.util.TransactionDraftPreferences
+import android.net.Uri
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +102,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _isDarkTheme = MutableStateFlow<Boolean?>(themePreferences.isDarkTheme)
     val isDarkTheme: StateFlow<Boolean?> = _isDarkTheme.asStateFlow()
 
+    // Dashboard Selected Bank Accounts for Total Balance calculation (empty = all accounts)
+    private val dashboardPreferences = DashboardPreferences(application)
+    private val _selectedBalanceAccountIds = MutableStateFlow(dashboardPreferences.selectedBalanceAccountIds)
+
     // Analytics Timeframe & Range Selectors
     private val currentCal = Calendar.getInstance()
     private val _analyticsTimeframe = MutableStateFlow(AnalyticsTimeframe.MONTHLY)
@@ -129,8 +148,12 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _isP2pOnlyFilter = MutableStateFlow<Boolean>(false)
     val isP2pOnlyFilter: StateFlow<Boolean> = _isP2pOnlyFilter.asStateFlow()
 
-    // Dialog & Sheet States
-    private val _isTransactionSheetOpen = MutableStateFlow(false)
+    // Dialog & Sheet States (with persistent on-hold transaction draft support)
+    private val transactionDraftPrefs = TransactionDraftPreferences(application)
+    private val _transactionDraft = MutableStateFlow<TransactionDraft?>(transactionDraftPrefs.loadDraft())
+    val transactionDraft: StateFlow<TransactionDraft?> = _transactionDraft.asStateFlow()
+
+    private val _isTransactionSheetOpen = MutableStateFlow(_transactionDraft.value?.isSheetOpen == true)
     val isTransactionSheetOpen: StateFlow<Boolean> = _isTransactionSheetOpen.asStateFlow()
 
     private val _editingTransaction = MutableStateFlow<Transaction?>(null)
@@ -184,30 +207,36 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     )
     val isFirstTimeLoginPromptOpen: StateFlow<Boolean> = _isFirstTimeLoginPromptOpen.asStateFlow()
 
-    private val _availableGoogleAccounts = MutableStateFlow<List<DeviceGoogleAccount>>(emptyList())
+    private val _availableGoogleAccounts = MutableStateFlow<List<DeviceGoogleAccount>>(
+        cloudSyncManager.getDeviceGoogleAccounts()
+    )
     val availableGoogleAccounts: StateFlow<List<DeviceGoogleAccount>> = _availableGoogleAccounts.asStateFlow()
 
-    init {
-        // First-time install check: ensure initial state is clean, but check if persistent cloud backup exists to restore!
-        if (!onboardingPreferences.hasCleanSlateInitialized) {
-            viewModelScope.launch {
-                onboardingPreferences.hasCleanSlateInitialized = true
-                val existingAccCount = repository.allAccountsOnce().size
-                val existingTxnCount = repository.allTransactionsOnce().size
-                // Only restore from cloud backup if database is currently empty
-                if (existingAccCount == 0 && existingTxnCount == 0) {
-                    val backupPayload = cloudSyncManager.getCloudBackupPayload()
-                    if (cloudSyncManager.isValidBackupPayload(backupPayload)) {
-                        restoreCloudBackup()
-                    }
-                }
-            }
-        }
+    private val _isGoogleSigningIn = MutableStateFlow(false)
+    val isGoogleSigningIn: StateFlow<Boolean> = _isGoogleSigningIn.asStateFlow()
 
-        if (!onboardingPreferences.hasCompletedInitialLoginPrompt && cloudSyncManager.currentUser.value == null) {
-            _availableGoogleAccounts.value = cloudSyncManager.getDeviceGoogleAccounts()
-        }
-    }
+    private val _googleSignInError = MutableStateFlow<String?>(null)
+    val googleSignInError: StateFlow<String?> = _googleSignInError.asStateFlow()
+
+    private enum class PendingDriveAction { BACKUP, RESTORE, AUTHORIZE_ONLY }
+    private var pendingDriveAction: PendingDriveAction? = null
+    private var nextConsentRequestId = 1L
+    private var suppressNextAppLock = false
+
+    data class PendingDriveConsentRequest(
+        val id: Long,
+        val pendingIntent: PendingIntent? = null,
+        val fallbackIntent: Intent? = null
+    )
+
+    private val _pendingDriveConsentRequest = MutableStateFlow<PendingDriveConsentRequest?>(null)
+    val pendingDriveConsentRequest: StateFlow<PendingDriveConsentRequest?> = _pendingDriveConsentRequest.asStateFlow()
+
+    private val _isCloudRestoreInProgress = MutableStateFlow(false)
+    val isCloudRestoreInProgress: StateFlow<Boolean> = _isCloudRestoreInProgress.asStateFlow()
+
+    private val _cloudActionNotice = MutableStateFlow<String?>(null)
+    val cloudActionNotice: StateFlow<String?> = _cloudActionNotice.asStateFlow()
 
     // QR Code Scanner Sheet State
     private val _isQrScannerOpen = MutableStateFlow(false)
@@ -226,6 +255,19 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val _smsSyncSuccessMessage = MutableStateFlow<String?>(null)
     val smsSyncSuccessMessage: StateFlow<String?> = _smsSyncSuccessMessage.asStateFlow()
 
+    // Local Storage Backup & Restore State
+    private val _localBackups = MutableStateFlow<List<BackupFileInfo>>(emptyList())
+    val localBackups: StateFlow<List<BackupFileInfo>> = _localBackups.asStateFlow()
+
+    private val _lastBackupResult = MutableStateFlow<BackupExportResult?>(null)
+    val lastBackupResult: StateFlow<BackupExportResult?> = _lastBackupResult.asStateFlow()
+
+    private val _isBackupInProgress = MutableStateFlow(false)
+    val isBackupInProgress: StateFlow<Boolean> = _isBackupInProgress.asStateFlow()
+
+    private val _isRestoreInProgress = MutableStateFlow(false)
+    val isRestoreInProgress: StateFlow<Boolean> = _isRestoreInProgress.asStateFlow()
+
     // Core Data Streams
     val accountsWithBalance: StateFlow<List<AccountWithBalance>> = repository.accountsWithBalance
         .stateIn(
@@ -240,6 +282,38 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = 0.0
         )
+
+    val selectedBalanceAccountIds: StateFlow<Set<Long>> = combine(
+        accountsWithBalance,
+        _selectedBalanceAccountIds
+    ) { accounts, selectedIds ->
+        val validIds = accounts.map { it.account.id }.toSet()
+        val intersection = selectedIds.intersect(validIds)
+        if (intersection.isEmpty() || (validIds.isNotEmpty() && intersection.size == validIds.size)) {
+            emptySet()
+        } else {
+            intersection
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptySet()
+    )
+
+    val selectedAccountsTotalBalance: StateFlow<Double> = combine(
+        accountsWithBalance,
+        selectedBalanceAccountIds
+    ) { accounts, selectedIds ->
+        if (selectedIds.isEmpty()) {
+            accounts.sumOf { it.currentBalance }
+        } else {
+            accounts.filter { it.account.id in selectedIds }.sumOf { it.currentBalance }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0.0
+    )
 
     val allTransactions: StateFlow<List<TransactionWithAccount>> = repository.transactionsWithAccount
         .stateIn(
@@ -388,6 +462,18 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         initialValue = null
     )
 
+    init {
+        if (!onboardingPreferences.hasCleanSlateInitialized) {
+            onboardingPreferences.hasCleanSlateInitialized = true
+        }
+
+        if (!onboardingPreferences.hasCompletedInitialLoginPrompt && cloudSyncManager.currentUser.value == null) {
+            _availableGoogleAccounts.value = cloudSyncManager.getDeviceGoogleAccounts()
+        }
+
+        loadLocalBackups()
+    }
+
     // Navigation actions
     fun navigateTo(destination: NavDestination) {
         if (destination != NavDestination.ACCOUNT_DETAIL) {
@@ -428,6 +514,40 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     fun setThemeMode(isDark: Boolean?) {
         themePreferences.isDarkTheme = isDark
         _isDarkTheme.value = isDark
+    }
+
+    // Dashboard Selected Bank Accounts Total Balance Controls
+    fun toggleDashboardBalanceAccount(accountId: Long) {
+        val allIds = accountsWithBalance.value.map { it.account.id }.toSet()
+        if (accountId !in allIds) return
+        val current = _selectedBalanceAccountIds.value.intersect(allIds)
+        val next = when {
+            current.isEmpty() -> {
+                if (allIds.size <= 1) emptySet() else setOf(accountId)
+            }
+            accountId in current -> {
+                current - accountId
+            }
+            else -> {
+                val updated = current + accountId
+                if (updated.size >= allIds.size) emptySet() else updated
+            }
+        }
+        dashboardPreferences.selectedBalanceAccountIds = next
+        _selectedBalanceAccountIds.value = next
+    }
+
+    fun setDashboardBalanceAccounts(selectedIds: Set<Long>) {
+        val allIds = accountsWithBalance.value.map { it.account.id }.toSet()
+        val valid = selectedIds.intersect(allIds)
+        val normalized = if (valid.isEmpty() || valid.size >= allIds.size) emptySet() else valid
+        dashboardPreferences.selectedBalanceAccountIds = normalized
+        _selectedBalanceAccountIds.value = normalized
+    }
+
+    fun selectAllDashboardBalanceAccounts() {
+        dashboardPreferences.selectedBalanceAccountIds = emptySet()
+        _selectedBalanceAccountIds.value = emptySet()
     }
 
     // Timeframe & Date Range Controls
@@ -534,23 +654,97 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         clearAllFilters()
     }
 
-    // Transaction CRUD
+    // Transaction CRUD & On-Hold Draft Persistence
     fun openAddTransaction(defaultAccountId: Long? = null) {
-        _editingTransaction.value = null
         if (defaultAccountId != null) {
             _selectedAccountId.value = defaultAccountId
+        }
+        val existingDraft = _transactionDraft.value
+        if (existingDraft != null && existingDraft.editingTransactionId == null && existingDraft.hasUserContent()) {
+            // Resume existing held/in-progress new transaction draft
+            _editingTransaction.value = null
+            val resumed = existingDraft.copy(
+                isSheetOpen = true,
+                isOnHold = true,
+                selectedAccountId = if (existingDraft.selectedAccountId > 0L) existingDraft.selectedAccountId else (defaultAccountId ?: 0L)
+            )
+            _transactionDraft.value = resumed
+            transactionDraftPrefs.saveDraft(resumed)
+        } else {
+            _editingTransaction.value = null
+            val defaultAcc = defaultAccountId
+                ?: _selectedAccountId.value
+                ?: accountsWithBalance.value.firstOrNull()?.account?.id
+                ?: 0L
+            val defaultToAcc = accountsWithBalance.value.firstOrNull { it.account.id != defaultAcc }?.account?.id
+                ?: accountsWithBalance.value.getOrNull(1)?.account?.id
+                ?: defaultAcc
+            val freshDraft = TransactionDraft(
+                isSheetOpen = true,
+                isOnHold = false,
+                editingTransactionId = null,
+                selectedAccountId = defaultAcc,
+                selectedToAccountId = defaultToAcc
+            )
+            _transactionDraft.value = freshDraft
+            transactionDraftPrefs.saveDraft(freshDraft)
         }
         _isTransactionSheetOpen.value = true
     }
 
     fun openEditTransaction(transaction: Transaction) {
         _editingTransaction.value = transaction
+        val existingDraft = _transactionDraft.value
+        val nextDraft = if (existingDraft != null && existingDraft.editingTransactionId == transaction.id) {
+            existingDraft.copy(isSheetOpen = true, isOnHold = true)
+        } else {
+            TransactionDraft.fromTransaction(transaction)
+        }
+        _transactionDraft.value = nextDraft
+        transactionDraftPrefs.saveDraft(nextDraft)
         _isTransactionSheetOpen.value = true
     }
 
-    fun closeTransactionSheet() {
+    fun updateTransactionDraft(draft: TransactionDraft) {
+        val updated = draft.copy(
+            isSheetOpen = _isTransactionSheetOpen.value,
+            isOnHold = draft.isOnHold || draft.hasUserContent()
+        )
+        _transactionDraft.value = updated
+        transactionDraftPrefs.saveDraft(updated)
+    }
+
+    fun holdTransactionSheet() {
+        val currentDraft = _transactionDraft.value
+        if (currentDraft != null) {
+            val held = currentDraft.copy(isSheetOpen = false, isOnHold = true)
+            _transactionDraft.value = held
+            transactionDraftPrefs.saveDraft(held)
+        }
+        _isTransactionSheetOpen.value = false
+    }
+
+    fun resumeHeldTransaction() {
+        val currentDraft = _transactionDraft.value ?: return
+        val editId = currentDraft.editingTransactionId
+        if (editId != null && _editingTransaction.value?.id != editId) {
+            _editingTransaction.value = allTransactions.value.find { it.transaction.id == editId }?.transaction
+        }
+        val resumed = currentDraft.copy(isSheetOpen = true, isOnHold = true)
+        _transactionDraft.value = resumed
+        transactionDraftPrefs.saveDraft(resumed)
+        _isTransactionSheetOpen.value = true
+    }
+
+    fun discardTransactionDraft() {
         _isTransactionSheetOpen.value = false
         _editingTransaction.value = null
+        _transactionDraft.value = null
+        transactionDraftPrefs.clearDraft()
+    }
+
+    fun closeTransactionSheet() {
+        discardTransactionDraft()
     }
 
     fun saveTransaction(
@@ -583,9 +777,9 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 repository.updateTransaction(txn)
             }
-            closeTransactionSheet()
-            // Auto-sync on transaction creation/update
-            triggerCloudSync()
+            discardTransactionDraft()
+            // Auto-sync on transaction creation/update if enabled
+            triggerAutoCloudSync()
         }
     }
 
@@ -608,8 +802,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 paymentApp = paymentApp,
                 receiptImageUri = receiptImageUri
             )
-            closeTransactionSheet()
-            triggerCloudSync()
+            discardTransactionDraft()
+            triggerAutoCloudSync()
         }
     }
 
@@ -663,7 +857,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 repository.updateAccount(account)
             }
             closeAccountDialog()
-            triggerCloudSync()
+            triggerAutoCloudSync()
         }
     }
 
@@ -706,8 +900,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             _deleteTarget.value = null
-            // Auto-sync on transaction/account deletion
-            triggerCloudSync()
+            // Auto-sync on transaction/account deletion if enabled
+            triggerAutoCloudSync()
         }
     }
 
@@ -756,14 +950,41 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         _biometricCapability.value = BiometricAuthManager.checkBiometricCapability(getApplication())
     }
 
+    fun beginExternalAuthFlow() {
+        suppressNextAppLock = true
+    }
+
+    fun endExternalAuthFlow() {
+        suppressNextAppLock = false
+        securityPrefs.recordActivity()
+    }
+
     fun onAppForegrounded() {
-        if (_isAppLockEnabled.value && securityPrefs.shouldLockNow()) {
+        val persistedDraft = transactionDraftPrefs.loadDraft()
+        if (persistedDraft != null && _transactionDraft.value == null) {
+            _transactionDraft.value = persistedDraft
+            if (persistedDraft.isSheetOpen) {
+                _isTransactionSheetOpen.value = true
+            }
+        }
+        if (suppressNextAppLock) {
+            securityPrefs.recordActivity()
+        } else if (_isAppLockEnabled.value && securityPrefs.shouldLockNow()) {
             _isAppLocked.value = true
         }
     }
 
     fun onAppBackgrounded() {
         securityPrefs.recordActivity()
+        val currentDraft = _transactionDraft.value
+        if (currentDraft != null && (_isTransactionSheetOpen.value || currentDraft.hasUserContent())) {
+            val heldDraft = currentDraft.copy(
+                isSheetOpen = _isTransactionSheetOpen.value,
+                isOnHold = true
+            )
+            _transactionDraft.value = heldDraft
+            transactionDraftPrefs.saveDraft(heldDraft)
+        }
     }
 
     // QR Code Scanner & UPI Payment Operations
@@ -799,7 +1020,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
             if (cloudSyncManager.isAutoSyncEnabled.value && cloudSyncManager.currentUser.value != null) {
-                triggerCloudSync()
+                triggerAutoCloudSync()
             }
         }
     }
@@ -959,21 +1180,28 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
             _smsSyncSuccessMessage.value = "Imported $importedCount bank transactions and updated account balances!"
 
             if (cloudSyncManager.isAutoSyncEnabled.value && cloudSyncManager.currentUser.value != null) {
-                triggerCloudSync()
+                triggerAutoCloudSync()
             }
         }
     }
 
     // Google Cloud Sync Operations
     fun openCloudSyncDialog() {
+        _cloudActionNotice.value = null
         _isCloudSyncDialogOpen.value = true
     }
 
     fun closeCloudSyncDialog() {
+        _cloudActionNotice.value = null
         _isCloudSyncDialogOpen.value = false
     }
 
+    fun clearCloudActionNotice() {
+        _cloudActionNotice.value = null
+    }
+
     fun openGoogleAccountChooser() {
+        _googleSignInError.value = null
         _availableGoogleAccounts.value = cloudSyncManager.getDeviceGoogleAccounts()
         _isAccountChooserOpen.value = true
     }
@@ -982,31 +1210,47 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         _isAccountChooserOpen.value = false
     }
 
+    fun clearGoogleSignInError() {
+        _googleSignInError.value = null
+    }
+
     fun skipFirstTimeLogin() {
         onboardingPreferences.hasCompletedInitialLoginPrompt = true
         _isFirstTimeLoginPromptOpen.value = false
+        _googleSignInError.value = null
     }
 
-    fun completeFirstTimeLogin(email: String, displayName: String? = null) {
+    fun completeFirstTimeLogin(email: String, displayName: String? = null, activity: Activity? = null) {
         onboardingPreferences.hasCompletedInitialLoginPrompt = true
         _isFirstTimeLoginPromptOpen.value = false
-        selectGoogleAccount(email, displayName)
+        selectGoogleAccount(email, displayName, activity)
     }
 
-    fun selectGoogleAccount(email: String, displayName: String? = null) {
+    fun selectGoogleAccount(email: String, displayName: String? = null, activity: Activity? = null) {
         viewModelScope.launch {
+            _googleSignInError.value = null
             cloudSyncManager.signInWithSelectedAccount(email, displayName)
             closeGoogleAccountChooser()
-            // If there is existing cloud backup data for this user account, automatically restore it
-            val backupPayload = cloudSyncManager.getCloudBackupPayload(email)
-            if (cloudSyncManager.isValidBackupPayload(backupPayload)) {
-                restoreCloudBackup()
-            } else if (cloudSyncManager.isAutoSyncEnabled.value) {
-                val hasData = repository.allAccountsOnce().isNotEmpty() || repository.allTransactionsOnce().isNotEmpty()
-                if (hasData) {
-                    triggerCloudSync()
-                }
-            }
+            onGoogleUserAuthenticated(email, activity)
+        }
+    }
+
+    private suspend fun onGoogleUserAuthenticated(email: String, activity: Activity? = null) {
+        val isLocalDbEmpty = repository.allAccountsOnce().isEmpty() && repository.allTransactionsOnce().isEmpty()
+        if (isLocalDbEmpty) {
+            restoreCloudBackupInternal(
+                email = email,
+                activity = activity,
+                preauthorizedAccessToken = null,
+                notifyWhenNotFound = false
+            )
+        } else if (cloudSyncManager.isAutoSyncEnabled.value) {
+            triggerCloudSyncInternal(
+                isManual = false,
+                activity = activity,
+                preauthorizedAccessToken = null,
+                allowInteractiveConsent = activity != null
+            )
         }
     }
 
@@ -1014,12 +1258,39 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         return cloudSyncManager.createSystemAccountPickerIntent()
     }
 
-    fun signInWithGoogle(activity: android.app.Activity) {
-        openGoogleAccountChooser()
+    fun signInWithGoogle(
+        activity: android.app.Activity?,
+        onLaunchSystemPickerFallback: () -> Unit = { openGoogleAccountChooser() }
+    ) {
+        _googleSignInError.value = null
+        if (activity != null && cloudSyncManager.hasConfiguredWebClientId()) {
+            viewModelScope.launch {
+                _isGoogleSigningIn.value = true
+                val result = cloudSyncManager.signInWithGoogle(activity)
+                _isGoogleSigningIn.value = false
+                result.onSuccess { user ->
+                    onboardingPreferences.hasCompletedInitialLoginPrompt = true
+                    _isFirstTimeLoginPromptOpen.value = false
+                    closeGoogleAccountChooser()
+                    onGoogleUserAuthenticated(user.email, activity)
+                }.onFailure { err ->
+                    if (err is androidx.credentials.exceptions.GetCredentialCancellationException) {
+                        _googleSignInError.value = null
+                    } else {
+                        onLaunchSystemPickerFallback()
+                    }
+                }
+            }
+        } else {
+            onLaunchSystemPickerFallback()
+        }
     }
 
     fun signOutGoogle() {
         viewModelScope.launch {
+            pendingDriveAction = null
+            _pendingDriveConsentRequest.value = null
+            _cloudActionNotice.value = null
             cloudSyncManager.signOut()
         }
     }
@@ -1028,239 +1299,426 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         cloudSyncManager.setAutoSyncEnabled(enabled)
     }
 
-    fun triggerCloudSync() {
+    fun consumePendingDrivePermissionIntent() {
+        _pendingDriveConsentRequest.value = null
+    }
+
+    private fun emitDriveConsentRequest(
+        action: PendingDriveAction,
+        pendingIntent: PendingIntent?,
+        fallbackIntent: Intent?
+    ) {
+        pendingDriveAction = action
+        _pendingDriveConsentRequest.value = PendingDriveConsentRequest(
+            id = nextConsentRequestId++,
+            pendingIntent = pendingIntent,
+            fallbackIntent = fallbackIntent
+        )
+    }
+
+    fun onDrivePermissionLaunchFailed(activity: Activity?, error: Throwable) {
+        endExternalAuthFlow()
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        _pendingDriveConsentRequest.value = null
+
         viewModelScope.launch {
-            val accounts = repository.allAccountsOnce()
-            val txns = repository.allTransactionsOnce()
-            // Guard: Never perform cloud sync when local database is empty to prevent wiping out valid backups
-            if (accounts.isEmpty() && txns.isEmpty()) {
-                android.util.Log.d("ExpenseViewModel", "Skipping cloud sync: database is empty")
+            val email = cloudSyncManager.currentUser.value?.email
+            when (val fallback = cloudSyncManager.authorizeViaGoogleAuthUtil(email)) {
+                is com.example.util.DriveAuthResult.Authorized -> {
+                    completeAuthorizedDriveAction(action, activity, fallback.accessToken)
+                }
+                is com.example.util.DriveAuthResult.ResolutionRequired -> {
+                    if (fallback.fallbackIntent != null && action != null) {
+                        emitDriveConsentRequest(
+                            action = action,
+                            pendingIntent = null,
+                            fallbackIntent = fallback.fallbackIntent
+                        )
+                    } else {
+                        val msg = error.localizedMessage ?: "Could not open Google Drive permission dialog."
+                        cloudSyncManager.reportSyncError(msg)
+                        _cloudActionNotice.value = msg
+                        _smsSyncSuccessMessage.value = msg
+                    }
+                }
+                is com.example.util.DriveAuthResult.Error -> {
+                    cloudSyncManager.reportSyncError(fallback.message)
+                    _cloudActionNotice.value = fallback.message
+                    _smsSyncSuccessMessage.value = fallback.message
+                }
+            }
+        }
+    }
+
+    fun onDrivePermissionResult(activity: Activity?, resultCode: Int, data: Intent?) {
+        endExternalAuthFlow()
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        _pendingDriveConsentRequest.value = null
+
+        viewModelScope.launch {
+            when (val authResult = cloudSyncManager.extractDriveAuthResultFromIntent(activity, resultCode, data)) {
+                is DriveIntentAuthResult.Denied -> {
+                    cloudSyncManager.reportSyncError(authResult.message)
+                    _cloudActionNotice.value = authResult.message
+                    _smsSyncSuccessMessage.value = authResult.message
+                }
+                is DriveIntentAuthResult.Authorized -> {
+                    completeAuthorizedDriveAction(action, activity, authResult.accessToken)
+                }
+            }
+        }
+    }
+
+    fun onDriveFallbackPermissionResult(activity: Activity?, resultCode: Int) {
+        endExternalAuthFlow()
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        _pendingDriveConsentRequest.value = null
+
+        viewModelScope.launch {
+            val email = cloudSyncManager.currentUser.value?.email
+            when (val authResult = cloudSyncManager.extractDriveAuthResultFromFallbackIntent(email, resultCode)) {
+                is DriveIntentAuthResult.Denied -> {
+                    cloudSyncManager.reportSyncError(authResult.message)
+                    _cloudActionNotice.value = authResult.message
+                    _smsSyncSuccessMessage.value = authResult.message
+                }
+                is DriveIntentAuthResult.Authorized -> {
+                    completeAuthorizedDriveAction(action, activity, authResult.accessToken)
+                }
+            }
+        }
+    }
+
+    private suspend fun completeAuthorizedDriveAction(
+        action: PendingDriveAction?,
+        activity: Activity?,
+        accessToken: String
+    ) {
+        when (action) {
+            PendingDriveAction.BACKUP -> triggerCloudSyncInternal(
+                isManual = true,
+                activity = activity,
+                preauthorizedAccessToken = accessToken
+            )
+            PendingDriveAction.RESTORE -> {
+                val email = cloudSyncManager.currentUser.value?.email
+                if (!email.isNullOrBlank()) {
+                    restoreCloudBackupInternal(
+                        email = email,
+                        activity = activity,
+                        preauthorizedAccessToken = accessToken,
+                        notifyWhenNotFound = true
+                    )
+                }
+            }
+            PendingDriveAction.AUTHORIZE_ONLY -> {
+                val accounts = repository.allAccountsOnce()
+                val txns = repository.allTransactionsOnce()
+                if (accounts.isNotEmpty() || txns.isNotEmpty()) {
+                    triggerCloudSyncInternal(
+                        isManual = true,
+                        activity = activity,
+                        preauthorizedAccessToken = accessToken
+                    )
+                } else {
+                    val msg = "Google Drive permission granted! Add an account or tap Restore to recover a backup."
+                    _cloudActionNotice.value = msg
+                    _smsSyncSuccessMessage.value = msg
+                }
+            }
+            null -> Unit
+        }
+    }
+
+    fun authorizeGoogleDriveAccess(activity: Activity? = null) {
+        viewModelScope.launch {
+            val email = cloudSyncManager.currentUser.value?.email
+            if (email.isNullOrBlank()) {
+                val msg = "Please sign in with Google to grant Google Drive permission."
+                _cloudActionNotice.value = msg
+                _smsSyncSuccessMessage.value = msg
+                openCloudSyncDialog()
                 return@launch
             }
-            val user = cloudSyncManager.currentUser.value
-            val payload = buildSyncJsonFromData(accounts, txns)
-            cloudSyncManager.performCloudSync(
-                accountsCount = accounts.size,
-                transactionsCount = txns.size,
-                payloadJson = payload,
-                userEmail = user?.email
+            when (val auth = cloudSyncManager.authorizeGoogleDrive(email, activity)) {
+                is com.example.util.DriveAuthResult.Authorized -> {
+                    completeAuthorizedDriveAction(PendingDriveAction.AUTHORIZE_ONLY, activity, auth.accessToken)
+                }
+                is com.example.util.DriveAuthResult.ResolutionRequired -> {
+                    emitDriveConsentRequest(
+                        action = PendingDriveAction.AUTHORIZE_ONLY,
+                        pendingIntent = auth.pendingIntent,
+                        fallbackIntent = auth.fallbackIntent
+                    )
+                }
+                is com.example.util.DriveAuthResult.Error -> {
+                    cloudSyncManager.reportSyncError(auth.message)
+                    _cloudActionNotice.value = auth.message
+                    _smsSyncSuccessMessage.value = auth.message
+                }
+            }
+        }
+    }
+
+    private fun triggerAutoCloudSync() {
+        if (!cloudSyncManager.isAutoSyncEnabled.value || cloudSyncManager.currentUser.value == null) {
+            return
+        }
+        viewModelScope.launch {
+            triggerCloudSyncInternal(
+                isManual = false,
+                activity = null,
+                preauthorizedAccessToken = null
             )
         }
     }
 
-    fun restoreCloudBackup() {
+    fun triggerCloudSync(
+        activity: Activity? = null,
+        preauthorizedAccessToken: String? = null
+    ) {
+        _cloudActionNotice.value = null
+        viewModelScope.launch {
+            triggerCloudSyncInternal(
+                isManual = true,
+                activity = activity,
+                preauthorizedAccessToken = preauthorizedAccessToken
+            )
+        }
+    }
+
+    private suspend fun triggerCloudSyncInternal(
+        isManual: Boolean,
+        activity: Activity?,
+        preauthorizedAccessToken: String?,
+        allowInteractiveConsent: Boolean = isManual
+    ) {
+        val user = cloudSyncManager.currentUser.value
+        if (user == null) {
+            if (isManual) {
+                val msg = "Please sign in with Google to back up to Google Drive."
+                _cloudActionNotice.value = msg
+                _smsSyncSuccessMessage.value = msg
+                openCloudSyncDialog()
+            }
+            return
+        }
+
+        val accounts = repository.allAccountsOnce()
+        val txns = repository.allTransactionsOnce()
+        // Guard: Never overwrite an existing cloud backup with an empty database
+        if (accounts.isEmpty() && txns.isEmpty()) {
+            if (isManual) {
+                val msg = "No accounts or transactions to back up yet. Add an account first, or tap Restore."
+                _cloudActionNotice.value = msg
+                _smsSyncSuccessMessage.value = msg
+            }
+            return
+        }
+
+        val payload = LocalBackupManager.buildBackupJsonPayload(accounts, txns)
+        when (
+            val result = cloudSyncManager.performCloudSync(
+                accountsCount = accounts.size,
+                transactionsCount = txns.size,
+                payloadJson = payload,
+                userEmail = user.email,
+                activity = activity,
+                preauthorizedAccessToken = preauthorizedAccessToken,
+                allowInteractiveConsent = allowInteractiveConsent
+            )
+        ) {
+            is CloudBackupActionResult.Success -> {
+                if (isManual) {
+                    val msg =
+                        "Backed up ${result.accountsCount} accounts & ${result.transactionsCount} transactions to Google Drive!"
+                    _cloudActionNotice.value = msg
+                    _smsSyncSuccessMessage.value = msg
+                }
+            }
+            is CloudBackupActionResult.NeedsDrivePermission -> {
+                emitDriveConsentRequest(
+                    action = PendingDriveAction.BACKUP,
+                    pendingIntent = result.pendingIntent,
+                    fallbackIntent = result.fallbackIntent
+                )
+            }
+            is CloudBackupActionResult.Error -> {
+                if (isManual) {
+                    _cloudActionNotice.value = result.message
+                    _smsSyncSuccessMessage.value = result.message
+                }
+            }
+        }
+    }
+
+    fun restoreCloudBackup(
+        activity: Activity? = null,
+        preauthorizedAccessToken: String? = null
+    ) {
+        _cloudActionNotice.value = null
         viewModelScope.launch {
             val email = cloudSyncManager.currentUser.value?.email
-            val payload = cloudSyncManager.getCloudBackupPayload(email)
-            if (payload.isNullOrBlank() || !cloudSyncManager.isValidBackupPayload(payload)) {
-                _smsSyncSuccessMessage.value = "No previous cloud backup with transactions was found."
+            if (email.isNullOrBlank()) {
+                val msg = "Please sign in with Google to restore from Google Drive."
+                _cloudActionNotice.value = msg
+                _smsSyncSuccessMessage.value = msg
+                openCloudSyncDialog()
                 return@launch
             }
-            try {
-                val root = org.json.JSONObject(payload)
-                val accountsArray = root.optJSONArray("accounts") ?: org.json.JSONArray()
-                val currentAccounts = repository.allAccountsOnce()
-                val accountNameToIdMap = mutableMapOf<String, Long>()
-                // Populate existing accounts in map
-                currentAccounts.forEach { acc ->
-                    accountNameToIdMap[acc.name.lowercase().trim()] = acc.id
-                }
+            restoreCloudBackupInternal(
+                email = email,
+                activity = activity,
+                preauthorizedAccessToken = preauthorizedAccessToken,
+                notifyWhenNotFound = true
+            )
+        }
+    }
 
-                // Map backup account id to local account id
-                val backupIdToLocalId = mutableMapOf<Long, Long>()
-                var restoredAccountsCount = 0
-
-                for (i in 0 until accountsArray.length()) {
-                    val obj = accountsArray.getJSONObject(i)
-                    val backupAccountId = obj.optLong("id", -1L)
-                    val name = obj.optString("name", "Restored Account").trim()
-                    val normalizedName = name.lowercase()
-                    val typeStr = obj.optString("type", AccountType.BANK.name)
-                    val type = try { AccountType.valueOf(typeStr) } catch (e: Exception) { AccountType.BANK }
-                    val bal = obj.optDouble("initialBalance", 0.0)
-                    val color = obj.optString("colorHex", "#004C8F")
-                    val iconName = obj.optString("iconName", "account_balance")
-
-                    val localAccountId = if (accountNameToIdMap.containsKey(normalizedName)) {
-                        accountNameToIdMap[normalizedName]!!
-                    } else {
-                        val newId = repository.insertAccount(
-                            Account(
-                                name = name,
-                                type = type,
-                                initialBalance = bal,
-                                colorHex = color,
-                                iconName = iconName
-                            )
-                        )
-                        accountNameToIdMap[normalizedName] = newId
-                        restoredAccountsCount++
-                        newId
-                    }
-
-                    if (backupAccountId != -1L) {
-                        backupIdToLocalId[backupAccountId] = localAccountId
-                    }
-                }
-
-                // Restore Transactions
-                val txnsArray = root.optJSONArray("transactions") ?: org.json.JSONArray()
-
-                // Fallback account creation if accounts list was empty in the backup file but transactions exist
-                if (accountNameToIdMap.isEmpty() && txnsArray.length() > 0) {
-                    val fallbackId = repository.insertAccount(
-                        Account(
-                            name = "Primary Bank",
-                            type = AccountType.BANK,
-                            initialBalance = 0.0,
-                            colorHex = "#004C8F",
-                            iconName = "account_balance"
-                        )
+    private suspend fun restoreCloudBackupInternal(
+        email: String,
+        activity: Activity?,
+        preauthorizedAccessToken: String?,
+        notifyWhenNotFound: Boolean
+    ) {
+        _isCloudRestoreInProgress.value = true
+        try {
+            when (
+                val fetchResult = cloudSyncManager.fetchCloudBackup(
+                    email = email,
+                    activity = activity,
+                    preauthorizedAccessToken = preauthorizedAccessToken
+                )
+            ) {
+                is CloudRestoreActionResult.NeedsDrivePermission -> {
+                    emitDriveConsentRequest(
+                        action = PendingDriveAction.RESTORE,
+                        pendingIntent = fetchResult.pendingIntent,
+                        fallbackIntent = fetchResult.fallbackIntent
                     )
-                    accountNameToIdMap["primary bank"] = fallbackId
-                    restoredAccountsCount++
                 }
-
-                val existingTxns = repository.allTransactionsOnce()
-                // Construct a uniqueness signature set for existing transactions (amount + type + timestamp)
-                val existingSignatures = existingTxns.map { txn ->
-                    "${txn.amount}_${txn.type.name}_${txn.timestamp}"
-                }.toMutableSet()
-
-                var restoredTxnsCount = 0
-
-                for (i in 0 until txnsArray.length()) {
-                    val obj = txnsArray.getJSONObject(i)
-                    val backupAccountId = obj.optLong("accountId", -1L)
-                    val localAccountId = backupIdToLocalId[backupAccountId]
-                        ?: accountNameToIdMap.values.firstOrNull()
-
-                    if (localAccountId != null) {
-                        val amount = obj.optDouble("amount", 0.0)
-                        val typeStr = obj.optString("type", TransactionType.DEBIT.name)
-                        val type = try { TransactionType.valueOf(typeStr) } catch (e: Exception) { TransactionType.DEBIT }
-                        val category = obj.optString("category", "Other Expense")
-                        val note = obj.optString("note", "")
-                        val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
-                        val paymentApp = obj.optString("paymentApp", "")
-                        val receiptImageUri = if (obj.has("receiptImageUri") && !obj.isNull("receiptImageUri")) {
-                            val str = obj.optString("receiptImageUri")
-                            str.takeIf { it.isNotBlank() && it != "null" }
-                        } else null
-                        val receiverContact = obj.optString("receiverContact", "")
-
-                        val signature = "${amount}_${type.name}_${timestamp}"
-                        if (!existingSignatures.contains(signature)) {
-                            repository.insertTransaction(
-                                Transaction(
-                                    accountId = localAccountId,
-                                    amount = amount,
-                                    type = type,
-                                    category = category,
-                                    note = note,
-                                    timestamp = timestamp,
-                                    paymentApp = paymentApp,
-                                    receiptImageUri = receiptImageUri,
-                                    receiverContact = receiverContact
-                                )
-                            )
-                            existingSignatures.add(signature)
-                            restoredTxnsCount++
-                        }
+                is CloudRestoreActionResult.NotFound -> {
+                    if (notifyWhenNotFound) {
+                        val msg = "No cloud backup found in Google Drive for $email."
+                        _cloudActionNotice.value = msg
+                        _smsSyncSuccessMessage.value = msg
                     }
                 }
-
-                if (restoredTxnsCount > 0 || restoredAccountsCount > 0) {
-                    _smsSyncSuccessMessage.value = "Restored $restoredTxnsCount transactions & $restoredAccountsCount accounts successfully!"
-                } else if (existingTxns.isNotEmpty()) {
-                    _smsSyncSuccessMessage.value = "All backup transactions are already present in your app."
-                } else {
-                    _smsSyncSuccessMessage.value = "No transactions found to restore."
+                is CloudRestoreActionResult.Error -> {
+                    if (notifyWhenNotFound) {
+                        _cloudActionNotice.value = fetchResult.message
+                        _smsSyncSuccessMessage.value = fetchResult.message
+                    }
                 }
+                is CloudRestoreActionResult.Success -> {
+                    val restoreResult = LocalBackupManager.restoreFromJsonString(
+                        jsonText = fetchResult.payloadJson,
+                        repository = repository
+                    )
+                    _cloudActionNotice.value = restoreResult.message
+                    _smsSyncSuccessMessage.value = restoreResult.message
+                }
+            }
+        } finally {
+            _isCloudRestoreInProgress.value = false
+        }
+    }
+
+    // Local Storage Backup & Restore Operations
+    fun loadLocalBackups() {
+        viewModelScope.launch {
+            try {
+                val backups = LocalBackupManager.listLocalBackups(getApplication())
+                _localBackups.value = backups
             } catch (e: Exception) {
-                android.util.Log.e("ExpenseViewModel", "Error restoring backup", e)
-                _smsSyncSuccessMessage.value = "Failed to restore cloud backup: ${e.localizedMessage ?: "Unknown error"}"
+                android.util.Log.e("ExpenseViewModel", "Error loading local backups", e)
             }
         }
     }
 
-    private fun buildSyncJsonFromData(
-        accounts: List<Account>,
-        transactions: List<Transaction>
-    ): String {
-        val root = org.json.JSONObject()
-        val accountsArray = org.json.JSONArray()
-        accounts.forEach { acc ->
-            val obj = org.json.JSONObject()
-            obj.put("id", acc.id)
-            obj.put("name", acc.name)
-            obj.put("type", acc.type.name)
-            obj.put("initialBalance", acc.initialBalance)
-            obj.put("colorHex", acc.colorHex)
-            obj.put("iconName", acc.iconName)
-            accountsArray.put(obj)
+    fun exportLocalBackup(onFinished: ((BackupExportResult) -> Unit)? = null) {
+        viewModelScope.launch {
+            _isBackupInProgress.value = true
+            try {
+                val accounts = repository.allAccountsOnce()
+                val transactions = repository.allTransactionsOnce()
+                val result = LocalBackupManager.createLocalBackup(getApplication(), accounts, transactions)
+                _lastBackupResult.value = result
+                loadLocalBackups()
+                if (result.success) {
+                    _smsSyncSuccessMessage.value = "Backup saved to: ${result.absolutePath}"
+                } else {
+                    _smsSyncSuccessMessage.value = result.message
+                }
+                onFinished?.invoke(result)
+            } catch (e: Exception) {
+                val errResult = BackupExportResult(
+                    success = false,
+                    file = null,
+                    absolutePath = "",
+                    accountsCount = 0,
+                    transactionsCount = 0,
+                    message = "Export error: ${e.localizedMessage ?: "Unknown error"}"
+                )
+                _lastBackupResult.value = errResult
+                _smsSyncSuccessMessage.value = errResult.message
+                onFinished?.invoke(errResult)
+            } finally {
+                _isBackupInProgress.value = false
+            }
         }
-        root.put("accounts", accountsArray)
-
-        val txnsArray = org.json.JSONArray()
-        transactions.forEach { txn ->
-            val obj = org.json.JSONObject()
-            obj.put("id", txn.id)
-            obj.put("accountId", txn.accountId)
-            obj.put("amount", txn.amount)
-            obj.put("type", txn.type.name)
-            obj.put("category", txn.category)
-            obj.put("note", txn.note)
-            obj.put("timestamp", txn.timestamp)
-            obj.put("paymentApp", txn.paymentApp)
-            obj.put("receiptImageUri", txn.receiptImageUri)
-            obj.put("receiverContact", txn.receiverContact)
-            txnsArray.put(obj)
-        }
-        root.put("transactions", txnsArray)
-        root.put("timestamp", System.currentTimeMillis())
-        root.put("accountsCount", accounts.size)
-        root.put("transactionsCount", transactions.size)
-        return root.toString()
     }
 
-    private fun buildSyncJson(
-        accounts: List<AccountWithBalance>,
-        transactions: List<TransactionWithAccount>
-    ): String {
-        val root = org.json.JSONObject()
-        val accountsArray = org.json.JSONArray()
-        accounts.forEach { accWithBal ->
-            val obj = org.json.JSONObject()
-            obj.put("id", accWithBal.account.id)
-            obj.put("name", accWithBal.account.name)
-            obj.put("type", accWithBal.account.type.name)
-            obj.put("initialBalance", accWithBal.account.initialBalance)
-            obj.put("currentBalance", accWithBal.currentBalance)
-            obj.put("colorHex", accWithBal.account.colorHex)
-            obj.put("iconName", accWithBal.account.iconName)
-            accountsArray.put(obj)
+    fun restoreLocalBackup(file: File, onFinished: ((BackupRestoreResult) -> Unit)? = null) {
+        viewModelScope.launch {
+            _isRestoreInProgress.value = true
+            try {
+                val result = LocalBackupManager.restoreFromFile(file, repository)
+                _smsSyncSuccessMessage.value = result.message
+                loadLocalBackups()
+                onFinished?.invoke(result)
+            } catch (e: Exception) {
+                val errResult = BackupRestoreResult(
+                    success = false,
+                    accountsRestored = 0,
+                    transactionsRestored = 0,
+                    message = "Restore failed: ${e.localizedMessage ?: "Unknown error"}"
+                )
+                _smsSyncSuccessMessage.value = errResult.message
+                onFinished?.invoke(errResult)
+            } finally {
+                _isRestoreInProgress.value = false
+            }
         }
-        root.put("accounts", accountsArray)
+    }
 
-        val txnsArray = org.json.JSONArray()
-        transactions.forEach { txnWithAcc ->
-            val txn = txnWithAcc.transaction
-            val obj = org.json.JSONObject()
-            obj.put("id", txn.id)
-            obj.put("accountId", txn.accountId)
-            obj.put("amount", txn.amount)
-            obj.put("type", txn.type.name)
-            obj.put("category", txn.category)
-            obj.put("note", txn.note)
-            obj.put("timestamp", txn.timestamp)
-            obj.put("paymentApp", txn.paymentApp)
-            obj.put("receiptImageUri", txn.receiptImageUri)
-            obj.put("receiverContact", txn.receiverContact)
-            txnsArray.put(obj)
+    fun restoreBackupFromUri(uri: Uri, onFinished: ((BackupRestoreResult) -> Unit)? = null) {
+        viewModelScope.launch {
+            _isRestoreInProgress.value = true
+            try {
+                val result = LocalBackupManager.restoreFromUri(getApplication(), uri, repository)
+                _smsSyncSuccessMessage.value = result.message
+                loadLocalBackups()
+                onFinished?.invoke(result)
+            } catch (e: Exception) {
+                val errResult = BackupRestoreResult(
+                    success = false,
+                    accountsRestored = 0,
+                    transactionsRestored = 0,
+                    message = "Restore failed: ${e.localizedMessage ?: "Unknown error"}"
+                )
+                _smsSyncSuccessMessage.value = errResult.message
+                onFinished?.invoke(errResult)
+            } finally {
+                _isRestoreInProgress.value = false
+            }
         }
-        root.put("transactions", txnsArray)
-        root.put("timestamp", System.currentTimeMillis())
-        return root.toString()
+    }
+
+    fun dismissBackupResult() {
+        _lastBackupResult.value = null
     }
 }

@@ -20,6 +20,27 @@ class ExampleUnitTest {
   }
 
   @Test
+  fun testCategoryClassification_reasonRelatedToFood() {
+    val testCases = listOf(
+      "food",
+      "some food",
+      "payment for food",
+      "dinner with team",
+      "lunch at office cafeteria",
+      "pizza party",
+      "Starbucks latte",
+      "tea and snacks",
+      "canteen mess food",
+      "McDonalds burger meal",
+      "ice cream parlor"
+    )
+    for (reason in testCases) {
+      val res = GeminiCategorySuggester.localClassify(reason, TransactionType.DEBIT)
+      assertEquals("Reason '$reason' must be categorized as 'Food & Dining'", "Food & Dining", res.category)
+    }
+  }
+
+  @Test
   fun testCategoryClassification_transport() {
     val result = GeminiCategorySuggester.localClassify("Uber ride to airport", TransactionType.DEBIT)
     assertEquals("Transport & Fuel", result.category)
@@ -86,6 +107,49 @@ class ExampleUnitTest {
     assertTrue(uriString.contains("pa=bunnypavan@okhdfcbank"))
     assertTrue(uriString.contains("am=500.50"))
     assertTrue(uriString.contains("cu=INR"))
+  }
+
+  @Test
+  fun testUpiQrParser_staticMerchantQr_preservesOrgidModeAndSignature() {
+    val rawMerchantQr = "upi://pay?pa=shopkeeper@ybl&pn=Gupta%20Store&mc=5411&mode=01&orgid=159003&tid=T101&mid=M101&sign=MEQCIB2Signature123"
+    val parsed = UpiQrParser.parse(rawMerchantQr)
+    assertNotNull(parsed)
+
+    val uriString = UpiQrParser.buildUpiUriString(parsed!!, 150.0, "")
+    assertTrue(uriString.startsWith("upi://pay?"))
+    assertTrue(uriString.contains("pa=shopkeeper@ybl"))
+    assertTrue(uriString.contains("am=150.00"))
+    assertTrue(uriString.contains("mode=01"))
+    assertTrue(uriString.contains("orgid=159003"))
+    assertTrue(uriString.contains("tid=T101"))
+    assertTrue(uriString.contains("mid=M101"))
+    assertTrue(uriString.contains("sign=MEQCIB2Signature123"))
+    assertTrue(uriString.contains("mc=5411"))
+    assertFalse(uriString.contains("&tr="))
+  }
+
+  @Test
+  fun testUpiQrParser_p2pTransfer_neverInjectsSyntheticTr() {
+    val rawP2pQr = "upi://pay?pa=friend@okaxis&pn=Friend%20Name"
+    val parsed = UpiQrParser.parse(rawP2pQr)
+    assertNotNull(parsed)
+
+    val uriString = UpiQrParser.buildUpiUriString(parsed!!, 500.0, "")
+    assertTrue(uriString.startsWith("upi://pay?"))
+    assertTrue(uriString.contains("pa=friend@okaxis"))
+    assertTrue(uriString.contains("am=500.00"))
+    assertFalse(uriString.contains("tr="))
+    assertFalse(uriString.contains("mc="))
+  }
+
+  @Test
+  fun testUpiQrParser_dynamicMerchantQr_untouchedWhenAmountMatches() {
+    val rawDynamicQr = "upi://pay?pa=starbucks.pay@oksbi&pn=Starbucks%20Coffee%20India&am=350.00&cu=INR&tn=Caramel%20Frappuccino"
+    val parsed = UpiQrParser.parse(rawDynamicQr)
+    assertNotNull(parsed)
+
+    val uriString = UpiQrParser.buildUpiUriString(parsed!!, 350.0, "")
+    assertEquals(rawDynamicQr, uriString)
   }
 }
 

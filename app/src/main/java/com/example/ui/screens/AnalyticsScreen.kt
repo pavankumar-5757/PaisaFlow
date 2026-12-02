@@ -29,9 +29,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -40,6 +43,8 @@ import androidx.compose.material.icons.filled.SouthWest
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -53,7 +58,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,6 +114,8 @@ fun AnalyticsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var isTimeframeDropdownExpanded by remember { mutableStateOf(false) }
+    var isCustomPresetDropdownExpanded by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -133,32 +143,51 @@ fun AnalyticsScreen(
             }
         }
 
-        // Timeframe Selector Tabs (Daily, Monthly, Yearly, Custom)
+        // Timeframe Filter Dropdown (Daily, Monthly, Yearly, Custom)
         item {
-            SingleChoiceSegmentedButtonRow(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("analytics_timeframe_selector")
             ) {
-                AnalyticsTimeframe.values().forEachIndexed { index, timeframe ->
-                    SegmentedButton(
-                        selected = selectedTimeframe == timeframe,
-                        onClick = { onSelectTimeframe(timeframe) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = AnalyticsTimeframe.values().size
-                        ),
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        modifier = Modifier.testTag("timeframe_tab_${timeframe.name.lowercase()}")
-                    ) {
-                        Text(
-                            text = timeframe.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selectedTimeframe == timeframe) FontWeight.Bold else FontWeight.Normal
-                            )
+                FilterDropdownBox(
+                    label = "Analytics Timeframe / Period",
+                    selectedValue = selectedTimeframe.label,
+                    isActive = true,
+                    isExpanded = isTimeframeDropdownExpanded,
+                    onClick = { isTimeframeDropdownExpanded = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("analytics_timeframe_dropdown")
+                )
+                DropdownMenu(
+                    expanded = isTimeframeDropdownExpanded,
+                    onDismissRequest = { isTimeframeDropdownExpanded = false }
+                ) {
+                    AnalyticsTimeframe.values().forEach { timeframe ->
+                        val isSelected = selectedTimeframe == timeframe
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = timeframe.label,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.CalendarMonth,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            onClick = {
+                                onSelectTimeframe(timeframe)
+                                isTimeframeDropdownExpanded = false
+                            },
+                            modifier = Modifier.testTag("timeframe_tab_${timeframe.name.lowercase()}")
                         )
                     }
                 }
@@ -399,43 +428,57 @@ fun AnalyticsScreen(
                                     }
                                 }
 
-                                // Quick Range Preset Chips
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    val now = System.currentTimeMillis()
-                                    val dayMs = 24 * 3600 * 1000L
-
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { onSetCustomDateRange(now - 7 * dayMs, now) },
-                                        label = { Text("Last 7 Days", style = MaterialTheme.typography.labelSmall) }
+                                // Quick Range Preset Dropdown
+                                val now = System.currentTimeMillis()
+                                val dayMs = 24 * 3600 * 1000L
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    FilterDropdownBox(
+                                        label = "Quick Date Preset",
+                                        selectedValue = "${DateUtils.formatDateOnly(customStartEpoch)} – ${DateUtils.formatDateOnly(customEndEpoch)}",
+                                        isActive = false,
+                                        isExpanded = isCustomPresetDropdownExpanded,
+                                        onClick = { isCustomPresetDropdownExpanded = true },
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { onSetCustomDateRange(now - 30 * dayMs, now) },
-                                        label = { Text("Last 30 Days", style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { onSetCustomDateRange(now - 90 * dayMs, now) },
-                                        label = { Text("Last 90 Days", style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = {
-                                            val cal = Calendar.getInstance().apply {
-                                                set(Calendar.DAY_OF_MONTH, 1)
-                                                set(Calendar.HOUR_OF_DAY, 0)
-                                                set(Calendar.MINUTE, 0)
-                                                set(Calendar.SECOND, 0)
+                                    DropdownMenu(
+                                        expanded = isCustomPresetDropdownExpanded,
+                                        onDismissRequest = { isCustomPresetDropdownExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Last 7 Days") },
+                                            onClick = {
+                                                onSetCustomDateRange(now - 7 * dayMs, now)
+                                                isCustomPresetDropdownExpanded = false
                                             }
-                                            onSetCustomDateRange(cal.timeInMillis, now)
-                                        },
-                                        label = { Text("This Month", style = MaterialTheme.typography.labelSmall) }
-                                    )
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Last 30 Days") },
+                                            onClick = {
+                                                onSetCustomDateRange(now - 30 * dayMs, now)
+                                                isCustomPresetDropdownExpanded = false
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Last 90 Days") },
+                                            onClick = {
+                                                onSetCustomDateRange(now - 90 * dayMs, now)
+                                                isCustomPresetDropdownExpanded = false
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("This Month") },
+                                            onClick = {
+                                                val cal = Calendar.getInstance().apply {
+                                                    set(Calendar.DAY_OF_MONTH, 1)
+                                                    set(Calendar.HOUR_OF_DAY, 0)
+                                                    set(Calendar.MINUTE, 0)
+                                                    set(Calendar.SECOND, 0)
+                                                }
+                                                onSetCustomDateRange(cal.timeInMillis, now)
+                                                isCustomPresetDropdownExpanded = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

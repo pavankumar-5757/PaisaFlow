@@ -23,7 +23,8 @@ data class UpiPaymentDetails(
     val currency: String = "INR",         // Currency (cu)
     val bankName: String? = null,         // Detected recipient bank name
     val rawQrString: String,
-    val isDirectUrlPayment: Boolean = false
+    val isDirectUrlPayment: Boolean = false,
+    val originalQueryParams: Map<String, String> = emptyMap()
 )
 
 object UpiQrParser {
@@ -53,7 +54,7 @@ object UpiQrParser {
                 if (!pa.isNullOrBlank()) {
                     val pn = params["pn"]?.let { decodeParam(it) } ?: formatPayeeFromVpa(pa)
                     val mc = params["mc"]
-                    val tr = params["tr"]
+                    val tr = params["tr"]?.let { decodeParam(it) }
                     val tn = params["tn"]?.let { decodeParam(it) }
                     val am = params["am"]?.toDoubleOrNull()
                     val cu = params["cu"] ?: "INR"
@@ -68,7 +69,8 @@ object UpiQrParser {
                         initialAmount = am,
                         currency = cu,
                         bankName = bank,
-                        rawQrString = trimmed
+                        rawQrString = trimmed,
+                        originalQueryParams = params
                     )
                 }
             }
@@ -82,7 +84,7 @@ object UpiQrParser {
                     val am = params["am"]?.toDoubleOrNull()
                     val tn = params["tn"]?.let { decodeParam(it) }
                     val mc = params["mc"]
-                    val tr = params["tr"]
+                    val tr = params["tr"]?.let { decodeParam(it) }
                     val cu = params["cu"] ?: "INR"
                     val bank = detectBankFromVpa(pa)
 
@@ -95,7 +97,8 @@ object UpiQrParser {
                         initialAmount = am,
                         currency = cu,
                         bankName = bank,
-                        rawQrString = trimmed
+                        rawQrString = trimmed,
+                        originalQueryParams = params
                     )
                 }
             }
@@ -315,10 +318,12 @@ object UpiQrParser {
      * Builds a strict NPCI-compliant UPI URI String.
      * Crucially:
      * - Keeps literal '@' in 'pa' (avoiding '%40' which crashes or fails on GPay/PhonePe).
-     * - Preserves valid cryptographic signatures on dynamic QRs when amount is unmodified.
-     * - Safely removes invalid signatures if amount was edited.
+     * - Preserves ALL original merchant metadata (mode, orgid, mid, msid, mtid, tid, mam, etc.)
+     *   so that the merchant's acquiring bank can identify the terminal and verify the transaction after PIN.
+     * - Preserves valid cryptographic signatures on static (mode=01) and dynamic QRs.
+     * - Never generates synthetic transaction references (tr) for P2P or plain VPAs.
+     * - Never alters payee name (pn) or injects synthetic notes (tn) that invalidate signatures.
      * - Strictly formats amount with 2 decimal places using US locale.
-     * - Validates 4-digit MCC code.
      */
     fun buildUpiUriString(
         details: UpiPaymentDetails,
@@ -329,87 +334,125 @@ object UpiQrParser {
         val targetUpiId = (overrideUpiId?.takeIf { it.isNotBlank() } ?: details.upiId).trim()
 
         if (details.rawQrString.startsWith("upi://pay", ignoreCase = true)) {
-            val originalParams = extractQueryParams(details.rawQrString)
+            val originalParams = if (details.originalQueryParams.isNotEmpty()) {
+                details.originalQueryParams
+            } else {
+                extractQueryParams(details.rawQrString)
+            }
+
             val origPa = originalParams["pa"]?.let { decodeParam(it) } ?: details.upiId
-            val origAm = originalParams["am"]?.toDoubleOrNull()
-            val hasSign = !originalParams["sign"].isNullOrBlank()
-
-            val isAmountUnchanged = (origAm != null && Math.abs(origAm - amount) < 0.01) || (origAm == null && amount <= 0.0)
+            val origAm = originalParams["am"]?.toDoubleOrNull() ?: details.initialAmount
             val isUpiIdUnchanged = origPa.equals(targetUpiId, ignoreCase = true)
+            val isAmountUnchanged = (origAm != null && Math.abs(origAm - amount) < 0.01) || (origAm == null && amount <= 0.0)
+            val isNoteUnchanged = note.isBlank() || (details.transactionNote != null && note.trim() == details.transactionNote.trim())
 
-            // If it's a signed dynamic QR and user didn't modify it, preserve original untouched string!
-            if (hasSign && isAmountUnchanged && isUpiIdUnchanged) {
+            // 1. If user didn't modify anything (or dynamic QR matches amount & upiId & note),
+            // return 100% untouched raw QR string for maximum signature and banking switch fidelity!
+            if (isUpiIdUnchanged && isAmountUnchanged && isNoteUnchanged) {
                 return details.rawQrString
             }
 
-            // Otherwise, construct a clean, valid NPCI URI without breaking parameter constraints
+            // 2. Build URI while PRESERVING ALL original parameters from the QR code!
             val sb = StringBuilder("upi://pay?")
-            // Payee VPA with literal @
+
+            // pa: Payee VPA with literal '@'
             sb.append("pa=").append(targetUpiId)
 
-            val origPn = originalParams["pn"]?.let { decodeParam(it) } ?: details.payeeName
-            val cleanPn = sanitizePayeeName(origPn)
-            sb.append("&pn=").append(urlEncode(cleanPn))
-
-            val mc = originalParams["mc"] ?: details.merchantCode
-            if (mc != null && mc.matches(Regex("^\\d{4}$"))) {
-                sb.append("&mc=").append(mc)
+            // pn: Payee name. If UPI ID was not overridden, preserve the original encoded pn!
+            val rawOrigPn = originalParams["pn"]
+            if (isUpiIdUnchanged && !rawOrigPn.isNullOrBlank()) {
+                sb.append("&pn=").append(rawOrigPn)
+            } else {
+                sb.append("&pn=").append(urlEncode(details.payeeName.trim()))
             }
 
-            val tr = originalParams["tr"]?.let { decodeParam(it) } ?: details.transactionRef
-            if (!tr.isNullOrBlank()) {
-                sb.append("&tr=").append(urlEncode(tr.trim().take(35)))
-            }
-
+            // am: Amount formatted with 2 decimal places (only if amount > 0)
             if (amount > 0.0) {
                 sb.append("&am=").append(String.format(Locale.US, "%.2f", amount))
+            } else if (origAm != null && origAm > 0.0) {
+                sb.append("&am=").append(String.format(Locale.US, "%.2f", origAm))
             }
 
+            // cu: Currency (default INR)
             val cu = originalParams["cu"] ?: details.currency
             sb.append("&cu=").append(if (cu.isNotBlank()) cu else "INR")
 
-            val cleanNote = note.ifBlank { details.transactionNote ?: "Payment to $cleanPn" }
-            if (cleanNote.isNotBlank()) {
-                sb.append("&tn=").append(urlEncode(cleanNote.take(50)))
+            // tn: Transaction Note (CRITICAL: Only include if user provided one or original had one)
+            val userNote = note.trim()
+            if (userNote.isNotBlank()) {
+                sb.append("&tn=").append(urlEncode(userNote.take(50)))
+            } else {
+                val origTn = originalParams["tn"]
+                if (!origTn.isNullOrBlank()) {
+                    sb.append("&tn=").append(origTn)
+                }
             }
 
-            val url = originalParams["url"]
-            if (!url.isNullOrBlank()) {
-                sb.append("&url=").append(urlEncode(url))
+            // mc: Merchant Category Code (only if present in original QR)
+            val mc = originalParams["mc"] ?: details.merchantCode
+            if (!mc.isNullOrBlank() && mc.matches(Regex("^\\d{4}$")) && mc != "0000") {
+                sb.append("&mc=").append(mc)
             }
 
-            // Only retain sign/mode if amount was untouched
-            if (hasSign && isAmountUnchanged) {
-                val sign = originalParams["sign"]
-                if (sign != null) {
-                    sb.append("&sign=").append(urlEncode(sign))
+            // tr: Transaction Reference ID (CRITICAL: Only if present in original QR - NEVER inject synthetic tr!)
+            val origTr = originalParams["tr"] ?: details.transactionRef
+            if (!origTr.isNullOrBlank()) {
+                sb.append("&tr=").append(if (origTr.contains("%")) origTr else urlEncode(origTr.take(35)))
+            }
+
+            // mode: QR Initiation Mode (e.g. 01 for Static, 02 for Dynamic)
+            val mode = originalParams["mode"]
+            if (!mode.isNullOrBlank()) {
+                sb.append("&mode=").append(mode)
+            } else {
+                // Default mode: 01 (static) or 02 (dynamic with amount)
+                sb.append("&mode=").append(if (amount > 0.0 && origAm != null) "02" else "01")
+            }
+
+            // orgid: Originating PSP ID (PhonePe 159003, Paytm 180001, GPay 180004, etc.)
+            val orgid = originalParams["orgid"]
+            if (!orgid.isNullOrBlank()) {
+                sb.append("&orgid=").append(orgid)
+            }
+
+            // mid, msid, mtid, tid (Merchant terminal / store IDs required by acquiring banks)
+            listOf("mid", "msid", "mtid", "tid", "mam", "url", "refurl", "qrmedium").forEach { key ->
+                val paramVal = originalParams[key]
+                if (!paramVal.isNullOrBlank()) {
+                    sb.append("&").append(key).append("=").append(paramVal)
                 }
-                val mode = originalParams["mode"]
-                if (mode != null) {
-                    sb.append("&mode=").append(mode)
+            }
+
+            // sign: Digital signature
+            // If targetUpiId is unchanged:
+            // - For Static QRs (mode=01 or origAm was null): keep sign because static QR signatures don't sign amount!
+            // - For Dynamic QRs (origAm != null): keep sign only if amount was unchanged!
+            val sign = originalParams["sign"]
+            if (!sign.isNullOrBlank() && isUpiIdUnchanged) {
+                val isStaticQr = (mode == "01" || origAm == null)
+                if (isStaticQr || isAmountUnchanged) {
+                    sb.append("&sign=").append(sign)
                 }
-                val orgid = originalParams["orgid"]
-                if (orgid != null) {
-                    sb.append("&orgid=").append(orgid)
+            }
+
+            // Preserve any other remaining custom query parameters from original QR
+            val handledKeys = setOf(
+                "pa", "pn", "am", "cu", "tn", "mc", "tr", "mode", "orgid",
+                "mid", "msid", "mtid", "tid", "mam", "url", "refurl", "qrmedium", "sign"
+            )
+            originalParams.forEach { (key, value) ->
+                if (key.lowercase(Locale.ROOT) !in handledKeys && value.isNotBlank()) {
+                    sb.append("&").append(key).append("=").append(value)
                 }
             }
 
             return sb.toString()
         }
 
-        // Standard construction from parsed data
+        // Standard construction from parsed data (EMVCo / plain VPA / text)
         val sb = StringBuilder("upi://pay?")
         sb.append("pa=").append(targetUpiId)
-
-        val cleanPn = sanitizePayeeName(details.payeeName)
-        sb.append("&pn=").append(urlEncode(cleanPn))
-
-        if (!details.merchantCode.isNullOrBlank() && details.merchantCode.matches(Regex("^\\d{4}$"))) {
-            sb.append("&mc=").append(details.merchantCode.trim())
-        }
-
-        val tr = details.transactionRef?.takeIf { it.isNotBlank() } ?: "TR${System.currentTimeMillis()}"
-        sb.append("&tr=").append(urlEncode(tr.take(35)))
+        sb.append("&pn=").append(urlEncode(details.payeeName.trim()))
 
         if (amount > 0.0) {
             sb.append("&am=").append(String.format(Locale.US, "%.2f", amount))
@@ -417,9 +460,26 @@ object UpiQrParser {
 
         sb.append("&cu=").append(details.currency.ifBlank { "INR" })
 
-        val cleanNote = note.ifBlank { details.transactionNote ?: "Payment to $cleanPn" }
-        if (cleanNote.isNotBlank()) {
-            sb.append("&tn=").append(urlEncode(cleanNote.take(50)))
+        if (!details.merchantCode.isNullOrBlank() && details.merchantCode.matches(Regex("^\\d{4}$")) && details.merchantCode != "0000") {
+            sb.append("&mc=").append(details.merchantCode.trim())
+        }
+
+        // CRITICAL: NEVER generate synthetic "TR${System.currentTimeMillis()}"!
+        // Only include tr if it actually existed in details (e.g. BharatQR tag 62).
+        if (!details.transactionRef.isNullOrBlank()) {
+            sb.append("&tr=").append(urlEncode(details.transactionRef.trim().take(35)))
+        }
+
+        // CRITICAL: NEVER inject synthetic "Payment to XYZ" note!
+        val effectiveNote = note.trim().ifBlank { details.transactionNote ?: "" }
+        if (effectiveNote.isNotBlank()) {
+            sb.append("&tn=").append(urlEncode(effectiveNote.take(50)))
+        }
+
+        if (details.rawQrString.startsWith("000201")) {
+            // Standard NPCI BharatQR / EMVCo mode
+            sb.append("&mode=").append(if (details.initialAmount != null && details.initialAmount > 0) "02" else "01")
+            sb.append("&orgid=000000")
         }
 
         return sb.toString()
@@ -475,16 +535,19 @@ object UpiQrParser {
             if (!packageName.isNullOrBlank()) {
                 try {
                     val pm = context.packageManager
-                    pm.getPackageInfo(packageName, 0)
-                    intent.setPackage(packageName)
-                    if (context !is Activity) {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val resolveInfo = pm.queryIntentActivities(intent, 0)
+                    val canHandle = resolveInfo.any { it.activityInfo.packageName.equals(packageName, ignoreCase = true) }
+                    if (canHandle) {
+                        intent.setPackage(packageName)
+                        if (context !is Activity) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                        onLaunched()
+                        return
                     }
-                    context.startActivity(intent)
-                    onLaunched()
-                    return
                 } catch (e: Exception) {
-                    // Fall back to general intent
+                    // Fall back to general chooser
                     intent.setPackage(null)
                 }
             }

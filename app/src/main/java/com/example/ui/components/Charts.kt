@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -63,7 +64,7 @@ fun CategoryDonutChart(
     val animationProgress = remember { Animatable(0f) }
     LaunchedEffect(categories) {
         animationProgress.snapTo(0f)
-        animationProgress.animateTo(1f, animationSpec = tween(700))
+        animationProgress.animateTo(1f, animationSpec = tween(280, easing = FastOutSlowInEasing))
     }
 
     val sliceColors = remember(categories) {
@@ -208,7 +209,7 @@ fun MonthlyTrendsBarChart(
     val anim = remember { Animatable(0f) }
     LaunchedEffect(trends) {
         anim.snapTo(0f)
-        anim.animateTo(1f, animationSpec = tween(800))
+        anim.animateTo(1f, animationSpec = tween(280, easing = FastOutSlowInEasing))
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -395,7 +396,7 @@ fun TimeframeBarChart(
     val anim = remember { Animatable(0f) }
     LaunchedEffect(items) {
         anim.snapTo(0f)
-        anim.animateTo(1f, animationSpec = tween(700))
+        anim.animateTo(1f, animationSpec = tween(280, easing = FastOutSlowInEasing))
     }
 
     val outlineColor = MaterialTheme.colorScheme.outlineVariant

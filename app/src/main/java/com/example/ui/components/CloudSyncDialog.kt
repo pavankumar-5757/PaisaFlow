@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material3.AlertDialog
@@ -72,7 +73,8 @@ fun CloudSyncDialog(
     onSignOutClick: () -> Unit,
     onSyncNowClick: () -> Unit,
     onRestoreClick: () -> Unit,
-    onToggleAutoSync: (Boolean) -> Unit
+    onToggleAutoSync: (Boolean) -> Unit,
+    onOpenLocalBackup: (() -> Unit)? = null
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "sync_rotation")
     val rotation by infiniteTransition.animateFloat(
@@ -155,34 +157,12 @@ fun CloudSyncDialog(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
 
-                            // Google Sign In Button
-                            Button(
+                            // Official Google Sign In Button
+                            ContinueWithGoogleButton(
                                 onClick = onSignInClick,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("google_sign_in_btn"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                )
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = "G",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 18.sp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "Sign in with Google",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                                text = "Sign in with Google",
+                                modifier = Modifier.testTag("google_sign_in_btn")
+                            )
                         }
                     }
                 } else {
@@ -421,6 +401,49 @@ fun CloudSyncDialog(
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Text("Sign Out of Google Account", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+
+                // Offline Local Storage Backup Option
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Storage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Offline Local Storage Backup",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "If Google Cloud sync is not working, export your transactions directly to a local .json backup file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (onOpenLocalBackup != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onOpenLocalBackup,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Go to Local Backup & Restore", fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }

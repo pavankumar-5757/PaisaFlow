@@ -20,11 +20,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -60,18 +64,15 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -103,9 +104,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import coil.compose.AsyncImage
@@ -118,7 +120,9 @@ import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
 import com.example.util.CurrencyUtils
 import com.example.util.DateUtils
+import com.example.util.TransactionDraft
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -126,6 +130,9 @@ fun AddEditTransactionSheet(
     accounts: List<AccountWithBalance>,
     editingTransaction: Transaction?,
     preselectedAccountId: Long?,
+    initialDraft: TransactionDraft? = null,
+    onDraftChanged: (TransactionDraft) -> Unit = {},
+    onHold: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         id: Long,
@@ -149,14 +156,26 @@ fun AddEditTransactionSheet(
         receiptImageUri: String?
     ) -> Unit = { _, _, _, _, _, _, _ -> }
 ) {
-    val editKey = editingTransaction?.id ?: -1L
+    val activeEditingId = initialDraft?.editingTransactionId ?: editingTransaction?.id
+    val editKey = activeEditingId ?: -1L
 
-    val initialMode = if (editingTransaction?.transferLinkedId != null || editingTransaction?.category == "Self Transfer") {
-        FormTransactionMode.TRANSFER
-    } else if (editingTransaction?.type == TransactionType.CREDIT) {
-        FormTransactionMode.CREDIT
-    } else {
-        FormTransactionMode.DEBIT
+    val initialMode = when {
+        initialDraft != null -> {
+            when (initialDraft.formMode) {
+                "TRANSFER" -> FormTransactionMode.TRANSFER
+                "CREDIT" -> FormTransactionMode.CREDIT
+                else -> FormTransactionMode.DEBIT
+            }
+        }
+        editingTransaction?.transferLinkedId != null || editingTransaction?.category == "Self Transfer" -> {
+            FormTransactionMode.TRANSFER
+        }
+        editingTransaction?.type == TransactionType.CREDIT -> {
+            FormTransactionMode.CREDIT
+        }
+        else -> {
+            FormTransactionMode.DEBIT
+        }
     }
 
     var formMode by remember(editKey) { mutableStateOf(initialMode) }
@@ -169,7 +188,7 @@ fun AddEditTransactionSheet(
 
     var amountText by remember(editKey) {
         mutableStateOf(
-            if (editingTransaction != null) {
+            initialDraft?.amountText ?: if (editingTransaction != null) {
                 if (editingTransaction.amount % 1.0 == 0.0) {
                     editingTransaction.amount.toInt().toString()
                 } else {
@@ -179,34 +198,59 @@ fun AddEditTransactionSheet(
         )
     }
 
-    val defaultAccId = editingTransaction?.accountId
+    val defaultAccId = (initialDraft?.selectedAccountId?.takeIf { it > 0L })
+        ?: editingTransaction?.accountId
         ?: preselectedAccountId
         ?: accounts.firstOrNull()?.account?.id
         ?: 0L
 
     var selectedAccountId by remember(editKey) { mutableLongStateOf(defaultAccId) }
 
-    val defaultToAccId = editingTransaction?.transferToAccountId
+    val defaultToAccId = (initialDraft?.selectedToAccountId?.takeIf { it > 0L })
+        ?: editingTransaction?.transferToAccountId
         ?: accounts.firstOrNull { it.account.id != defaultAccId }?.account?.id
         ?: accounts.getOrNull(1)?.account?.id
         ?: defaultAccId
 
     var selectedToAccountId by remember(editKey) { mutableLongStateOf(defaultToAccId) }
 
-    val initialCat = editingTransaction?.category ?: if (formMode == FormTransactionMode.TRANSFER) {
-        "Self Transfer"
-    } else if (type == TransactionType.DEBIT) {
-        CategoryConstants.expenseCategories.first().name
-    } else {
-        CategoryConstants.incomeCategories.first().name
+    // Ensure account IDs are populated once accounts load if they were initially 0L
+    LaunchedEffect(accounts) {
+        if (selectedAccountId == 0L && accounts.isNotEmpty()) {
+            selectedAccountId = preselectedAccountId ?: accounts.first().account.id
+        }
+        if (selectedToAccountId == 0L && accounts.isNotEmpty()) {
+            selectedToAccountId = accounts.firstOrNull { it.account.id != selectedAccountId }?.account?.id
+                ?: accounts.first().account.id
+        }
     }
 
+    val initialCat = initialDraft?.selectedCategory?.takeIf { it.isNotBlank() }
+        ?: editingTransaction?.category
+        ?: if (formMode == FormTransactionMode.TRANSFER) {
+            "Self Transfer"
+        } else if (type == TransactionType.DEBIT) {
+            CategoryConstants.expenseCategories.first().name
+        } else {
+            CategoryConstants.incomeCategories.first().name
+        }
+
     var selectedCategory by remember(editKey) { mutableStateOf(initialCat) }
-    var selectedPaymentApp by remember(editKey) { mutableStateOf(editingTransaction?.paymentApp ?: "") }
-    var noteText by remember(editKey) { mutableStateOf(editingTransaction?.note ?: "") }
-    var timestamp by remember(editKey) { mutableLongStateOf(editingTransaction?.timestamp ?: System.currentTimeMillis()) }
-    var receiptImageUri by remember(editKey) { mutableStateOf(editingTransaction?.receiptImageUri) }
-    var receiverContact by remember(editKey) { mutableStateOf(editingTransaction?.receiverContact ?: "") }
+    var selectedPaymentApp by remember(editKey) {
+        mutableStateOf(initialDraft?.selectedPaymentApp ?: editingTransaction?.paymentApp ?: "")
+    }
+    var noteText by remember(editKey) {
+        mutableStateOf(initialDraft?.noteText ?: editingTransaction?.note ?: "")
+    }
+    var timestamp by remember(editKey) {
+        mutableLongStateOf(initialDraft?.timestamp ?: editingTransaction?.timestamp ?: System.currentTimeMillis())
+    }
+    var receiptImageUri by remember(editKey) {
+        mutableStateOf(initialDraft?.receiptImageUri ?: editingTransaction?.receiptImageUri)
+    }
+    var receiverContact by remember(editKey) {
+        mutableStateOf(initialDraft?.receiverContact ?: editingTransaction?.receiverContact ?: "")
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -231,14 +275,51 @@ fun AddEditTransactionSheet(
 
     var isNotesFocused by remember { mutableStateOf(false) }
     var isAmountFocused by remember { mutableStateOf(false) }
-    var lastTypingOrFocusTime by remember { mutableLongStateOf(0L) }
+    val lastTypingOrFocusTime = remember { AtomicLong(0L) }
     var showDiscardConfirmDialog by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
     var isAiSuggesting by remember { mutableStateOf(false) }
     var aiSuggestedCategory by remember { mutableStateOf<CategorySuggestion?>(null) }
-    var lastAnalyzedText by remember { mutableStateOf("") }
-    var userOverrodeCategory by remember { mutableStateOf(editingTransaction != null) }
+    var lastAnalyzedText by remember { mutableStateOf(initialDraft?.noteText?.trim().orEmpty()) }
+    var userOverrodeCategory by remember {
+        mutableStateOf(initialDraft?.userOverrodeCategory ?: (editingTransaction != null))
+    }
+
+    // Continuously persist the in-progress transaction entry on hold so switching apps never erases it
+    LaunchedEffect(
+        activeEditingId,
+        formMode,
+        amountText,
+        selectedAccountId,
+        selectedToAccountId,
+        selectedCategory,
+        selectedPaymentApp,
+        noteText,
+        timestamp,
+        receiptImageUri,
+        receiverContact,
+        userOverrodeCategory
+    ) {
+        onDraftChanged(
+            TransactionDraft(
+                isSheetOpen = true,
+                isOnHold = true,
+                editingTransactionId = activeEditingId,
+                formMode = formMode.name,
+                amountText = amountText,
+                selectedAccountId = selectedAccountId,
+                selectedToAccountId = selectedToAccountId,
+                selectedCategory = selectedCategory,
+                selectedPaymentApp = selectedPaymentApp,
+                noteText = noteText,
+                timestamp = timestamp,
+                receiptImageUri = receiptImageUri,
+                receiverContact = receiverContact,
+                userOverrodeCategory = userOverrodeCategory
+            )
+        )
+    }
 
     fun triggerGeminiCategorization(force: Boolean = false) {
         val query = noteText.trim().ifBlank { receiverContact.trim() }
@@ -258,8 +339,10 @@ fun AddEditTransactionSheet(
                     transactionType = type
                 )
                 aiSuggestedCategory = suggestion
-                if (!userOverrodeCategory && formMode != FormTransactionMode.TRANSFER) {
+                // Automatically change category to the AI suggestion from default list
+                if (formMode != FormTransactionMode.TRANSFER) {
                     selectedCategory = suggestion.category
+                    userOverrodeCategory = false
                 }
             } finally {
                 isAiSuggesting = false
@@ -267,30 +350,18 @@ fun AddEditTransactionSheet(
         }
     }
 
-    // Auto-suggest when merchant/note or recipient changes (debounced by 600ms)
-    LaunchedEffect(noteText, receiverContact, type) {
+    // Automatically categorise the reason of payment from default list with 300ms debounce
+    LaunchedEffect(noteText, receiverContact, type, formMode) {
+        if (formMode == FormTransactionMode.TRANSFER) return@LaunchedEffect
         val query = noteText.trim().ifBlank { receiverContact.trim() }
-        if (query.length >= 3 && !query.equals(lastAnalyzedText, ignoreCase = true)) {
-            delay(600)
-            triggerGeminiCategorization()
+        if (query.length >= 2 && !query.equals(lastAnalyzedText, ignoreCase = true)) {
+            delay(300)
+            triggerGeminiCategorization(force = true)
         }
     }
 
     // Check if the form is active (user has entered any data, selected custom options, or is editing an existing transaction)
-    val isFormActive by remember(
-        editingTransaction,
-        amountText,
-        noteText,
-        receiverContact,
-        receiptImageUri,
-        selectedCategory,
-        initialCat,
-        selectedPaymentApp,
-        selectedAccountId,
-        defaultAccId,
-        formMode,
-        initialMode
-    ) {
+    val isFormActive by remember {
         derivedStateOf {
             editingTransaction != null ||
                 amountText.isNotBlank() ||
@@ -304,59 +375,12 @@ fun AddEditTransactionSheet(
         }
     }
 
-    // Modal bottom sheet state that intercepts swipe-to-dismiss gestures and prompts confirmation if form is active
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { targetValue ->
-            if (targetValue == SheetValue.Hidden) {
-                if (isFormActive) {
-                    // Accidental or deliberate swipe down: prevent direct dismissal and prompt "Are you sure?" confirmation dialog!
-                    showDiscardConfirmDialog = true
-                    false
-                } else {
-                    true
-                }
-            } else {
-                true
-            }
-        }
-    )
-
-    // Consumes downward scroll deltas and downward flings when the form is active,
-    // so that scrolling up to the top of the form or fast swiping NEVER triggers the parent
-    // ModalBottomSheet's swipe-to-dismiss behavior.
-    val disableSwipeNestedScroll = remember(isFormActive) {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
-                // If form is active and there's remaining downward scroll, consume it completely
-                return if (isFormActive && available.y > 0f) {
-                    Offset(0f, available.y)
-                } else {
-                    Offset.Zero
-                }
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                // If form is active and there's downward fling, consume it to prevent dismissing
-                return if (isFormActive && available.y > 0f) {
-                    Velocity(0f, available.y)
-                } else {
-                    Velocity.Zero
-                }
-            }
-        }
-    }
-
     val dismissKeyboardOnly: () -> Unit = {
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         isNotesFocused = false
         isAmountFocused = false
-        lastTypingOrFocusTime = 0L
+        lastTypingOrFocusTime.set(0L)
     }
 
     val dismissSheetOrConfirm: () -> Unit = {
@@ -367,81 +391,91 @@ fun AddEditTransactionSheet(
         }
     }
 
-    ModalBottomSheet(
+    // Full-screen non-draggable Dialog: completely eliminates any slide-down-to-discard gesture
+    // whether the software keyboard is open or closed. Only the top-right ✕ button can discard.
+    Dialog(
         onDismissRequest = {
-            if (isFormActive) {
-                showDiscardConfirmDialog = true
-            } else {
-                onDismiss()
-            }
+            // Disabled: sliding down, back press, or outside tap never discards.
         },
-        sheetState = sheetState,
-        dragHandle = null,
-        properties = ModalBottomSheetProperties(
-            shouldDismissOnBackPress = false
-        ),
-        containerColor = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.testTag("add_edit_transaction_sheet")
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
     ) {
-        // When typing in notes or amount, back button ONLY hides the keyboard and clears focus; does not discard
+        val scrollState = rememberScrollState()
+
+        // Back / keyboard-down gesture ONLY hides the keyboard and clears focus; never discards
         BackHandler(enabled = true) {
-            val recentlyActive = (System.currentTimeMillis() - lastTypingOrFocusTime) < 1200L
-            if (isNotesFocused || isAmountFocused || recentlyActive || isImeVisible) {
-                dismissKeyboardOnly()
-            } else {
-                dismissSheetOrConfirm()
-            }
+            dismissKeyboardOnly()
         }
 
-        Column(
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp)
-                .nestedScroll(disableSwipeNestedScroll)
-                .verticalScroll(rememberScrollState())
+                .fillMaxSize()
+                .imePadding()
+                .testTag("add_edit_transaction_sheet"),
+            color = MaterialTheme.colorScheme.surface
         ) {
-            // Sheet Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = if (editingTransaction == null) "Add Transaction" else "Edit Transaction",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (isFormActive) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(top = 2.dp)
+                // Pinned Sticky Header - Always visible with prominent "X" button in top right corner to discard
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Text(
+                            text = if (activeEditingId == null) "New Transaction" else "Edit Transaction",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Use ✕ in top right to discard",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = { dismissSheetOrConfirm() },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("discard_transaction_button")
+                            .testTag("close_transaction_sheet_button")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "Swipe-to-dismiss disabled while editing",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Discard transaction",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
-                IconButton(
-                    onClick = { dismissSheetOrConfirm() },
-                    modifier = Modifier.testTag("close_transaction_sheet_button")
-                ) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
-                }
-            }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // Scrollable Form Content
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 20.dp)
+                    .verticalScroll(scrollState)
+            ) {
+                Spacer(modifier = Modifier.height(4.dp))
 
             // Date & Time Selection - Top of Page, Center Aligned
             val context = LocalContext.current
@@ -614,7 +648,7 @@ fun AddEditTransactionSheet(
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { input ->
-                    lastTypingOrFocusTime = System.currentTimeMillis()
+                    lastTypingOrFocusTime.set(System.currentTimeMillis())
                     if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
                         amountText = input
                         errorMessage = null
@@ -639,7 +673,7 @@ fun AddEditTransactionSheet(
                     .fillMaxWidth()
                     .onFocusChanged {
                         isAmountFocused = it.isFocused
-                        if (it.isFocused) lastTypingOrFocusTime = System.currentTimeMillis()
+                        if (it.isFocused) lastTypingOrFocusTime.set(System.currentTimeMillis())
                     }
                     .testTag("transaction_amount_input"),
                 shape = RoundedCornerShape(16.dp),
@@ -772,7 +806,7 @@ fun AddEditTransactionSheet(
                     value = noteText,
                     onValueChange = {
                         noteText = it
-                        lastTypingOrFocusTime = System.currentTimeMillis()
+                        lastTypingOrFocusTime.set(System.currentTimeMillis())
                     },
                     label = { Text("Transfer Note / Remarks (Optional)") },
                     placeholder = { Text("e.g. Monthly savings, Emergency fund") },
@@ -782,7 +816,7 @@ fun AddEditTransactionSheet(
                         .fillMaxWidth()
                         .onFocusChanged {
                             isNotesFocused = it.isFocused
-                            if (it.isFocused) lastTypingOrFocusTime = System.currentTimeMillis()
+                            if (it.isFocused) lastTypingOrFocusTime.set(System.currentTimeMillis())
                         }
                         .testTag("transaction_notes_input"),
                     shape = RoundedCornerShape(16.dp),
@@ -836,15 +870,15 @@ fun AddEditTransactionSheet(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Merchant / Note / Description input field with Gemini auto-suggest
+                // Reason of Payment / Description input field
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = {
                         noteText = it
-                        lastTypingOrFocusTime = System.currentTimeMillis()
+                        lastTypingOrFocusTime.set(System.currentTimeMillis())
                     },
-                    label = { Text("Merchant / Description / Note") },
-                    placeholder = { Text("e.g. Swiggy, Uber, Starbucks, Amazon, Rent") },
+                    label = { Text("Reason of Payment / Description") },
+                    placeholder = { Text("e.g. Food, Dinner with friends, Swiggy, Groceries, Uber, Rent") },
                     singleLine = false,
                     maxLines = 2,
                     keyboardOptions = KeyboardOptions(
@@ -853,21 +887,15 @@ fun AddEditTransactionSheet(
                         autoCorrectEnabled = true
                     ),
                     trailingIcon = {
-                        if (isAiSuggesting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        } else {
+                        if (noteText.isNotBlank()) {
                             IconButton(
-                                onClick = { triggerGeminiCategorization(force = true) },
-                                modifier = Modifier.testTag("ai_suggest_trailing_btn")
+                                onClick = { noteText = "" },
+                                modifier = Modifier.testTag("clear_note_btn")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = "Suggest Category with Gemini",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear Note",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -876,7 +904,7 @@ fun AddEditTransactionSheet(
                         .fillMaxWidth()
                         .onFocusChanged {
                             isNotesFocused = it.isFocused
-                            if (it.isFocused) lastTypingOrFocusTime = System.currentTimeMillis()
+                            if (it.isFocused) lastTypingOrFocusTime.set(System.currentTimeMillis())
                         }
                         .testTag("transaction_notes_input"),
                     shape = RoundedCornerShape(16.dp),
@@ -885,124 +913,55 @@ fun AddEditTransactionSheet(
                     )
                 )
 
-                // Gemini Category Suggestion Live Banner
-                AnimatedVisibility(visible = isAiSuggesting || aiSuggestedCategory != null) {
-                    Column {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Card(
+                // Prominent AI Categorization banner when suggestion is available
+                if (aiSuggestedCategory != null && formMode != FormTransactionMode.TRANSFER) {
+                    val sug = aiSuggestedCategory!!
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .testTag("ai_categorized_banner")
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("ai_suggestion_banner"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                            )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-categorized as: ${sug.category}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Confidence: ${sug.confidence} • ${if (sug.isAiGenerated) "Gemini AI" else "Smart Suggester"}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                            if (selectedCategory != sug.category) {
+                                TextButton(
+                                    onClick = {
+                                        selectedCategory = sug.category
+                                        userOverrodeCategory = false
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    if (isAiSuggesting) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = "Gemini is analyzing category...",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else if (aiSuggestedCategory != null) {
-                                        Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
-                                            contentDescription = "Gemini Suggestion",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Column {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (aiSuggestedCategory!!.isAiGenerated) "Gemini Suggests:" else "Smart Suggestion:",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = aiSuggestedCategory!!.category,
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            if (aiSuggestedCategory!!.reasoning.isNotBlank()) {
-                                                Text(
-                                                    text = aiSuggestedCategory!!.reasoning,
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (!isAiSuggesting && aiSuggestedCategory != null) {
-                                    if (selectedCategory != aiSuggestedCategory!!.category) {
-                                        Button(
-                                            onClick = {
-                                                selectedCategory = aiSuggestedCategory!!.category
-                                                userOverrodeCategory = false
-                                            },
-                                            modifier = Modifier
-                                                .height(32.dp)
-                                                .testTag("ai_apply_category_btn"),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            Text(
-                                                "Apply",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                                            )
-                                        }
-                                    } else {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                Text(
-                                                    text = "Selected",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-                                    }
+                                    Text("Apply", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                                 }
                             }
                         }
@@ -1027,18 +986,30 @@ fun AddEditTransactionSheet(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { triggerGeminiCategorization(force = true) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .clickable(enabled = !isAiSuggesting) { triggerGeminiCategorization(force = true) }
+                            .background(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                             .testTag("ai_suggest_category_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "Gemini Auto-Categorize",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        if (isAiSuggesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Gemini Auto-Categorize",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Text(
-                            text = "Gemini Suggest",
+                            text = if (isAiSuggesting) "Categorizing..." else "Gemini Suggest",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -1282,7 +1253,10 @@ fun AddEditTransactionSheet(
                     Spacer(modifier = Modifier.height(16.dp))
                     OutlinedTextField(
                         value = receiverContact,
-                        onValueChange = { receiverContact = it },
+                        onValueChange = {
+                            receiverContact = it
+                            lastTypingOrFocusTime.set(System.currentTimeMillis())
+                        },
                         label = {
                             Text(
                                 if (selectedCategory.contains("P2P", ignoreCase = true))
@@ -1366,12 +1340,12 @@ fun AddEditTransactionSheet(
                             errorMessage = "Please select or create an account."
                             return@Button
                         }
-                        if (editingTransaction == null && selectedCategory.contains("P2P", ignoreCase = true) && receiverContact.trim().isBlank() && noteText.trim().isBlank()) {
+                        if (activeEditingId == null && selectedCategory.contains("P2P", ignoreCase = true) && receiverContact.trim().isBlank() && noteText.trim().isBlank()) {
                             errorMessage = "For P2P transactions, please enter the recipient's name or contact number."
                             return@Button
                         }
                         onSave(
-                            editingTransaction?.id ?: 0L,
+                            activeEditingId ?: 0L,
                             selectedAccountId,
                             amt,
                             type,
@@ -1399,7 +1373,7 @@ fun AddEditTransactionSheet(
             ) {
                 Text(
                     text = when {
-                        editingTransaction != null -> "Update Transaction"
+                        activeEditingId != null -> "Update Transaction"
                         formMode == FormTransactionMode.TRANSFER -> "Record Transfer"
                         formMode == FormTransactionMode.CREDIT -> "Add Credit Transaction"
                         else -> "Add Debit Transaction"
@@ -1407,10 +1381,14 @@ fun AddEditTransactionSheet(
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
             }
+
+            Spacer(modifier = Modifier.height(32.dp))
+            }
+            }
         }
     }
 
-    // "Are you sure?" confirmation dialog before discarding transaction details
+    // Confirmation dialog before discarding transaction details if user entered data
     if (showDiscardConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardConfirmDialog = false },
@@ -1424,7 +1402,7 @@ fun AddEditTransactionSheet(
             },
             title = {
                 Text(
-                    text = "Are you sure?",
+                    text = "Discard Transaction?",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.testTag("discard_dialog_title")
                 )
@@ -1462,7 +1440,9 @@ fun AddEditTransactionSheet(
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = { showDiscardConfirmDialog = false },
+                    onClick = {
+                        showDiscardConfirmDialog = false
+                    },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("cancel_discard_button")
                 ) {

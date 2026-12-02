@@ -29,9 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -42,9 +47,12 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -109,6 +117,11 @@ fun TransactionsScreen(
     var showContactFilterDialog by remember { mutableStateOf(false) }
     var showAmountFilterDialog by remember { mutableStateOf(false) }
 
+    var isTypeDropdownExpanded by remember { mutableStateOf(false) }
+    var isCategoryDropdownExpanded by remember { mutableStateOf(false) }
+    var isContactDropdownExpanded by remember { mutableStateOf(false) }
+    var isAmountDropdownExpanded by remember { mutableStateOf(false) }
+
     val activeCategories = remember(typeFilter) {
         if (typeFilter == TransactionType.CREDIT) {
             CategoryConstants.incomeCategories
@@ -129,49 +142,22 @@ fun TransactionsScreen(
             contentPadding = PaddingValues(bottom = 100.dp, start = 16.dp, end = 16.dp, top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header & Multi-selection toggle
+            // Header
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "All Transactions",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "Comprehensive record across all accounts",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (transactions.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                isSelectionMode = !isSelectionMode
-                                selectedTxnIds.clear()
-                            },
-                            modifier = Modifier.testTag("toggle_txn_selection_mode")
-                        ) {
-                            Icon(
-                                imageVector = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isSelectionMode) "Done" else "Select",
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "All Transactions",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Comprehensive record across all accounts",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -286,171 +272,395 @@ fun TransactionsScreen(
             }
 
             // =========================================================================
-            // SINGLE-LINE TYPE FILTER BOXES: "Both (All)", "Credit (+)", "Debit (-)"
-            // =========================================================================
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .testTag("transaction_type_filter_row"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // 1. Both / All Types Box
-                    SingleLineFilterBox(
-                        title = "Both (All)",
-                        isSelected = typeFilter == null,
-                        selectedColor = MaterialTheme.colorScheme.primary,
-                        onClick = { onTypeFilterChange(null) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-
-                    // 2. Credit Box
-                    SingleLineFilterBox(
-                        title = "Credit (+)",
-                        isSelected = typeFilter == TransactionType.CREDIT,
-                        selectedColor = IncomeGreen,
-                        icon = Icons.AutoMirrored.Filled.TrendingUp,
-                        onClick = { onTypeFilterChange(TransactionType.CREDIT) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-
-                    // 3. Debit Box
-                    SingleLineFilterBox(
-                        title = "Debit (-)",
-                        isSelected = typeFilter == TransactionType.DEBIT,
-                        selectedColor = ExpenseRed,
-                        icon = Icons.AutoMirrored.Filled.TrendingDown,
-                        onClick = { onTypeFilterChange(TransactionType.DEBIT) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
-                }
-            }
-
-            // =========================================================================
-            // P2P & ADVANCED FILTER ROW: "P2P Only", "Filter by Name/Contact", "Filter by Amount"
+            // CLEAN COMPACT FILTER DROPDOWNS: Type, Category, Recipient/P2P, Amount
             // =========================================================================
             item {
                 val isAnyFilterActive = searchQuery.isNotBlank() ||
-                        typeFilter != null ||
-                        categoryFilter != null ||
-                        contactFilter.isNotBlank() ||
-                        minAmountFilter != null ||
-                        maxAmountFilter != null ||
-                        isP2pOnlyFilter
+                    typeFilter != null ||
+                    categoryFilter != null ||
+                    contactFilter.isNotBlank() ||
+                    minAmountFilter != null ||
+                    maxAmountFilter != null ||
+                    isP2pOnlyFilter
 
-                LazyRow(
+                val typeLabel = when (typeFilter) {
+                    TransactionType.CREDIT -> "Credit (+)"
+                    TransactionType.DEBIT -> "Debit (-)"
+                    null -> "All Types"
+                }
+
+                val categoryLabel = categoryFilter ?: "All Categories"
+
+                val contactLabel = when {
+                    contactFilter.isNotBlank() -> contactFilter
+                    isP2pOnlyFilter -> "P2P Only"
+                    else -> "All Recipients"
+                }
+
+                val amountLabel = when {
+                    minAmountFilter != null && maxAmountFilter != null ->
+                        "₹${minAmountFilter.toInt()} - ₹${maxAmountFilter.toInt()}"
+                    minAmountFilter != null -> "≥ ₹${minAmountFilter.toInt()}"
+                    maxAmountFilter != null -> "≤ ₹${maxAmountFilter.toInt()}"
+                    else -> "Any Amount"
+                }
+
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // P2P Only Filter Chip
-                    item {
-                        FilterChip(
-                            selected = isP2pOnlyFilter,
-                            onClick = { onP2pOnlyChange(!isP2pOnlyFilter) },
-                            label = { Text("P2P Only") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.SwapHoriz,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    // Row 1: Type Dropdown & Category Dropdown
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("transaction_type_filter_row"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // 1. Type Filter Dropdown
+                        Box(modifier = Modifier.weight(1f)) {
+                            FilterDropdownBox(
+                                label = "Type",
+                                selectedValue = typeLabel,
+                                isActive = typeFilter != null,
+                                isExpanded = isTypeDropdownExpanded,
+                                onClick = { isTypeDropdownExpanded = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("txn_type_filter_dropdown")
                             )
-                        )
-                    }
-
-                    // Filter by Name / Contact Chip
-                    item {
-                        val hasContactFilter = contactFilter.isNotBlank()
-                        FilterChip(
-                            selected = hasContactFilter,
-                            onClick = { showContactFilterDialog = true },
-                            label = {
-                                Text(
-                                    if (hasContactFilter) "Recipient: $contactFilter"
-                                    else "Filter by Name / Contact"
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Person,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                if (hasContactFilter) {
-                                    IconButton(
-                                        onClick = { onContactFilterChange("") },
-                                        modifier = Modifier.size(16.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove contact filter",
-                                            modifier = Modifier.size(12.dp)
+                            DropdownMenu(
+                                expanded = isTypeDropdownExpanded,
+                                onDismissRequest = { isTypeDropdownExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "All Types (Both)",
+                                            fontWeight = if (typeFilter == null) FontWeight.Bold else FontWeight.Normal
                                         )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = if (typeFilter == null) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onTypeFilterChange(null)
+                                        isTypeDropdownExpanded = false
                                     }
-                                }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Credit (+) Income",
+                                            fontWeight = if (typeFilter == TransactionType.CREDIT) FontWeight.Bold else FontWeight.Normal,
+                                            color = IncomeGreen
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.TrendingUp,
+                                            contentDescription = null,
+                                            tint = IncomeGreen,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    trailingIcon = if (typeFilter == TransactionType.CREDIT) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, tint = IncomeGreen, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onTypeFilterChange(TransactionType.CREDIT)
+                                        isTypeDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Debit (-) Expense",
+                                            fontWeight = if (typeFilter == TransactionType.DEBIT) FontWeight.Bold else FontWeight.Normal,
+                                            color = ExpenseRed
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.TrendingDown,
+                                            contentDescription = null,
+                                            tint = ExpenseRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    trailingIcon = if (typeFilter == TransactionType.DEBIT) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, tint = ExpenseRed, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onTypeFilterChange(TransactionType.DEBIT)
+                                        isTypeDropdownExpanded = false
+                                    }
+                                )
                             }
-                        )
-                    }
-
-                    // Filter by Amount Chip
-                    item {
-                        val hasAmountFilter = minAmountFilter != null || maxAmountFilter != null
-                        val amountText = when {
-                            minAmountFilter != null && maxAmountFilter != null ->
-                                "₹${minAmountFilter.toInt()} - ₹${maxAmountFilter.toInt()}"
-                            minAmountFilter != null -> "≥ ₹${minAmountFilter.toInt()}"
-                            maxAmountFilter != null -> "≤ ₹${maxAmountFilter.toInt()}"
-                            else -> "Filter by Amount"
                         }
-                        FilterChip(
-                            selected = hasAmountFilter,
-                            onClick = { showAmountFilterDialog = true },
-                            label = { Text(amountText) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Payments,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+
+                        // 2. Category Filter Dropdown
+                        Box(modifier = Modifier.weight(1f)) {
+                            FilterDropdownBox(
+                                label = "Category",
+                                selectedValue = categoryLabel,
+                                isActive = categoryFilter != null,
+                                isExpanded = isCategoryDropdownExpanded,
+                                onClick = { isCategoryDropdownExpanded = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("txn_category_filter_dropdown")
+                            )
+                            DropdownMenu(
+                                expanded = isCategoryDropdownExpanded,
+                                onDismissRequest = { isCategoryDropdownExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "All Categories",
+                                            fontWeight = if (categoryFilter == null) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = if (categoryFilter == null) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onCategoryFilterChange(null)
+                                        isCategoryDropdownExpanded = false
+                                    }
                                 )
-                            },
-                            trailingIcon = {
-                                if (hasAmountFilter) {
-                                    IconButton(
-                                        onClick = { onAmountRangeChange(null, null) },
-                                        modifier = Modifier.size(16.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove amount filter",
-                                            modifier = Modifier.size(12.dp)
+                                activeCategories.forEach { cat ->
+                                    val isSelected = categoryFilter == cat.name
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                cat.name,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = cat.icon,
+                                                contentDescription = null,
+                                                tint = cat.color,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            onCategoryFilterChange(cat.name)
+                                            isCategoryDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Row 2: Recipient/P2P Dropdown & Amount Range Dropdown
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // 3. Recipient / P2P Filter Dropdown
+                        Box(modifier = Modifier.weight(1f)) {
+                            FilterDropdownBox(
+                                label = "Recipient / P2P",
+                                selectedValue = contactLabel,
+                                isActive = contactFilter.isNotBlank() || isP2pOnlyFilter,
+                                isExpanded = isContactDropdownExpanded,
+                                onClick = { isContactDropdownExpanded = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("txn_recipient_filter_dropdown")
+                            )
+                            DropdownMenu(
+                                expanded = isContactDropdownExpanded,
+                                onDismissRequest = { isContactDropdownExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "All Recipients",
+                                            fontWeight = if (contactFilter.isBlank() && !isP2pOnlyFilter) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = if (contactFilter.isBlank() && !isP2pOnlyFilter) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onContactFilterChange("")
+                                        onP2pOnlyChange(false)
+                                        isContactDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "P2P Transfers Only",
+                                            fontWeight = if (isP2pOnlyFilter && contactFilter.isBlank()) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = if (isP2pOnlyFilter && contactFilter.isBlank()) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onP2pOnlyChange(!isP2pOnlyFilter)
+                                        isContactDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Search Name / Phone...") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        isContactDropdownExpanded = false
+                                        showContactFilterDialog = true
+                                    }
+                                )
+                                if (p2pContacts.isNotEmpty()) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    p2pContacts.forEach { contact ->
+                                        val isSelected = contactFilter.equals(contact, ignoreCase = true)
+                                        val hasDigits = contact.any { it.isDigit() }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    contact,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (hasDigits) Icons.Default.Phone else Icons.Default.Person,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                onContactFilterChange(if (isSelected) "" else contact)
+                                                isContactDropdownExpanded = false
+                                            }
                                         )
                                     }
                                 }
                             }
-                        )
+                        }
+
+                        // 4. Amount Range Filter Dropdown
+                        Box(modifier = Modifier.weight(1f)) {
+                            val hasAmountFilter = minAmountFilter != null || maxAmountFilter != null
+                            FilterDropdownBox(
+                                label = "Amount",
+                                selectedValue = amountLabel,
+                                isActive = hasAmountFilter,
+                                isExpanded = isAmountDropdownExpanded,
+                                onClick = { isAmountDropdownExpanded = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("txn_amount_filter_dropdown")
+                            )
+                            DropdownMenu(
+                                expanded = isAmountDropdownExpanded,
+                                onDismissRequest = { isAmountDropdownExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Any Amount",
+                                            fontWeight = if (!hasAmountFilter) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = if (!hasAmountFilter) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onAmountRangeChange(null, null)
+                                        isAmountDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val sel = minAmountFilter == null && maxAmountFilter == 500.0
+                                        Text("Under ₹500", fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                    },
+                                    onClick = {
+                                        onAmountRangeChange(null, 500.0)
+                                        isAmountDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val sel = minAmountFilter == 500.0 && maxAmountFilter == 2000.0
+                                        Text("₹500 – ₹2,000", fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                    },
+                                    onClick = {
+                                        onAmountRangeChange(500.0, 2000.0)
+                                        isAmountDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val sel = minAmountFilter == 2000.0 && maxAmountFilter == 10000.0
+                                        Text("₹2,000 – ₹10,000", fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                    },
+                                    onClick = {
+                                        onAmountRangeChange(2000.0, 10000.0)
+                                        isAmountDropdownExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        val sel = minAmountFilter == 10000.0 && maxAmountFilter == null
+                                        Text("Above ₹10,000", fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                    },
+                                    onClick = {
+                                        onAmountRangeChange(10000.0, null)
+                                        isAmountDropdownExpanded = false
+                                    }
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                DropdownMenuItem(
+                                    text = { Text("Custom Amount Range...") },
+                                    onClick = {
+                                        isAmountDropdownExpanded = false
+                                        showAmountFilterDialog = true
+                                    }
+                                )
+                            }
+                        }
                     }
 
-                    // Clear / Reset All Filters
+                    // Active filter reset action if any filter is applied
                     if (isAnyFilterActive) {
-                        item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
                             TextButton(
                                 onClick = onClearAllFilters,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -460,7 +670,7 @@ fun TransactionsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Reset All",
+                                    text = "Reset All Filters",
                                     color = MaterialTheme.colorScheme.error,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                                 )
@@ -470,83 +680,58 @@ fun TransactionsScreen(
                 }
             }
 
-            // Recent P2P Contacts / Recipients horizontal chip list (when available)
-            if (p2pContacts.isNotEmpty()) {
-                item {
-                    Column {
-                        Text(
-                            text = "RECENT P2P RECIPIENTS / CONTACTS",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp,
-                                fontSize = 10.sp
+            // Transaction Count Info & Icon-only Multi-Select Toggle Button in the appropriate position
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${transactions.size} TRANSACTIONS FOUND",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (transactions.isNotEmpty()) {
+                        Surface(
+                            onClick = {
+                                isSelectionMode = !isSelectionMode
+                                selectedTxnIds.clear()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelectionMode) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                            },
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isSelectionMode) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("toggle_txn_selection_mode")
                         ) {
-                            items(p2pContacts) { contact ->
-                                val isSelected = contactFilter.equals(contact, ignoreCase = true)
-                                val hasDigits = contact.any { it.isDigit() }
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        if (isSelected) onContactFilterChange("")
-                                        else onContactFilterChange(contact)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
+                                    contentDescription = if (isSelectionMode) "Exit selection mode" else "Select transactions",
+                                    tint = if (isSelectionMode) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    label = { Text(contact, fontSize = 11.sp) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (hasDigits) Icons.Default.Phone else Icons.Default.Person,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            // Category Filter Scroll Row
-            item {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = categoryFilter == null,
-                            onClick = { onCategoryFilterChange(null) },
-                            label = { Text("All Categories") }
-                        )
-                    }
-
-                    items(activeCategories, key = { it.name }) { cat ->
-                        FilterChip(
-                            selected = categoryFilter == cat.name,
-                            onClick = {
-                                onCategoryFilterChange(if (categoryFilter == cat.name) null else cat.name)
-                            },
-                            label = { Text(cat.name) }
-                        )
-                    }
-                }
-            }
-
-            // Transaction Count Info
-            item {
-                Text(
-                    text = "${transactions.size} TRANSACTIONS FOUND",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
             // List of Transactions
@@ -800,6 +985,70 @@ fun TransactionsScreen(
 }
 
 /**
+ * Clean, unified dropdown filter trigger box used across screens for a neat appearance.
+ */
+@Composable
+fun FilterDropdownBox(
+    label: String,
+    selectedValue: String,
+    isActive: Boolean,
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (isActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = androidx.compose.foundation.BorderStroke(
+            width = if (isActive) 1.5.dp else 1.dp,
+            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = selectedValue,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = "Expand $label filter",
+                tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/**
  * Compact, single-line filter box ensuring "All Types", "Income", and "Expenses"
  * fit seamlessly without wrapping or breaking lines.
  */
@@ -855,3 +1104,4 @@ fun SingleLineFilterBox(
         }
     }
 }
+

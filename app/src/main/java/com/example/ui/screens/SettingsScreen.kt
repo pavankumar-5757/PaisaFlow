@@ -3,6 +3,9 @@ package com.example.ui.screens
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,28 +35,43 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.ui.text.font.FontFamily
+import com.example.util.BackupExportResult
+import com.example.util.BackupFileInfo
+import com.example.util.LocalBackupManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +79,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -102,6 +122,8 @@ import com.example.data.model.AccountWithBalance
 import com.example.data.model.PredefinedBanks
 import com.example.data.model.TransactionWithAccount
 import com.example.ui.components.AccountBrandBadge
+import com.example.ui.components.ContinueWithGoogleButton
+import com.example.ui.components.GoogleAccountAvatar
 import com.example.ui.components.UserProfileAvatar
 import com.example.ui.theme.AppThemes
 import com.example.ui.theme.AppThemeOption
@@ -128,6 +150,11 @@ fun SettingsScreen(
     isAppLockEnabled: Boolean,
     googleUser: GoogleUserProfile?,
     cloudSyncStatus: CloudSyncStatus,
+    isCloudRestoreInProgress: Boolean = false,
+    localBackups: List<BackupFileInfo> = emptyList(),
+    lastBackupResult: BackupExportResult? = null,
+    isBackupInProgress: Boolean = false,
+    isRestoreInProgress: Boolean = false,
     onSetThemeMode: (Boolean?) -> Unit,
     onSelectTheme: (String) -> Unit = {},
     onAddAccountClick: () -> Unit,
@@ -137,6 +164,11 @@ fun SettingsScreen(
     onSignOutGoogle: () -> Unit,
     onSyncNow: () -> Unit,
     onRestoreBackup: () -> Unit = {},
+    onAuthorizeDrive: () -> Unit = onSyncNow,
+    onExportLocalBackup: () -> Unit = {},
+    onRestoreLocalBackupFile: (File) -> Unit = {},
+    onRestoreFromUri: (Uri) -> Unit = {},
+    onDismissBackupResult: () -> Unit = {},
     onDeleteMultipleAccounts: (List<Account>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -150,8 +182,22 @@ fun SettingsScreen(
     var exportResultMessage by remember { mutableStateOf<String?>(null) }
     var lastExportedFile by remember { mutableStateOf<File?>(null) }
 
-    // Statement Date Range Selection
+    // Local Backup State
+    var pendingRestoreBackupFile by remember { mutableStateOf<BackupFileInfo?>(null) }
+    var isBackupsListExpanded by remember { mutableStateOf(false) }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onRestoreFromUri(uri)
+        }
+    }
+
+    // Statement Scope & Date Range Dropdown Selection
     var statementDatePreset by remember { mutableStateOf("all") } // "all", "this_month", "last_30_days", "custom"
+    var isScopeDropdownExpanded by remember { mutableStateOf(false) }
+    var isPeriodDropdownExpanded by remember { mutableStateOf(false) }
 
     var statementFromMillis by remember {
         val cal = Calendar.getInstance().apply {
@@ -236,14 +282,50 @@ fun SettingsScreen(
                 GoogleAccountCard(
                     googleUser = googleUser,
                     cloudSyncStatus = cloudSyncStatus,
+                    isCloudRestoreInProgress = isCloudRestoreInProgress,
                     onSignInClick = onSignInGoogle,
                     onSignOutClick = onSignOutGoogle,
                     onSyncNowClick = onSyncNow,
-                    onRestoreClick = onRestoreBackup
+                    onRestoreClick = onRestoreBackup,
+                    onAuthorizeDriveClick = onAuthorizeDrive
                 )
             }
 
-            // 2. Bank Accounts Section
+            // 2. Local Storage Backup & Restore Section (Offline)
+            item {
+                SettingsSectionHeader(title = "Local Storage Backup & Restore")
+                LocalStorageBackupCard(
+                    accountsCount = accountsWithBal.size,
+                    transactionsCount = allTransactions.size,
+                    isBackupInProgress = isBackupInProgress,
+                    isRestoreInProgress = isRestoreInProgress,
+                    lastBackupResult = lastBackupResult,
+                    localBackups = localBackups,
+                    isBackupsListExpanded = isBackupsListExpanded,
+                    onToggleBackupsExpanded = { isBackupsListExpanded = !isBackupsListExpanded },
+                    onExportClick = onExportLocalBackup,
+                    onImportFileClick = {
+                        try {
+                            documentPickerLauncher.launch(arrayOf("application/json", "*/*"))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Could not open file picker", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRestoreDetectedFile = { backupInfo ->
+                        pendingRestoreBackupFile = backupInfo
+                    },
+                    onDismissResult = onDismissBackupResult,
+                    onShareFile = { file ->
+                        LocalBackupManager.shareBackupFile(context, file)
+                    },
+                    onCopyPath = { path ->
+                        LocalBackupManager.copyPathToClipboard(context, path)
+                        Toast.makeText(context, "Backup path copied to clipboard!", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
+            // 3. Bank Accounts Section
             item {
                 SettingsSectionHeader(
                     title = "Bank Accounts",
@@ -278,24 +360,38 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (accountsWithBal.isNotEmpty()) {
-                                    TextButton(
+                                    Surface(
                                         onClick = {
                                             isAccountSelectionMode = !isAccountSelectionMode
                                             selectedAccountIds.clear()
                                         },
-                                        modifier = Modifier.testTag("toggle_account_selection_mode")
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isAccountSelectionMode) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                        },
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (isAccountSelectionMode) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .testTag("toggle_account_selection_mode")
                                     ) {
-                                        Icon(
-                                            imageVector = if (isAccountSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (isAccountSelectionMode) "Done" else "Select",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (isAccountSelectionMode) Icons.Default.Close else Icons.Default.Checklist,
+                                                contentDescription = if (isAccountSelectionMode) "Exit selection mode" else "Select accounts",
+                                                tint = if (isAccountSelectionMode) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Button(
@@ -471,265 +567,425 @@ fun SettingsScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Account Filter Selection for Statement
-                        Text(
-                            text = "Filter Statement Scope:",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            item {
-                                FilterChip(
-                                    selected = selectedExportAccountId == null,
-                                    onClick = { selectedExportAccountId = null },
-                                    label = { Text("All Accounts") },
-                                    leadingIcon = if (selectedExportAccountId == null) {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                    } else null
-                                )
-                            }
-                            items(accountsWithBal) { accWithBal ->
-                                val shortcut = remember(accWithBal.account.name, accWithBal.account.type) {
-                                    PredefinedBanks.getShortcut(accWithBal.account.name, accWithBal.account.type)
+                        // Scope & Period Dropdown Selectors Side-by-Side
+                        val selectedAccountLabel = remember(selectedExportAccountId, accountsWithBal) {
+                            if (selectedExportAccountId == null) {
+                                "All Accounts"
+                            } else {
+                                val found = accountsWithBal.find { it.account.id == selectedExportAccountId }
+                                if (found != null) {
+                                    PredefinedBanks.getShortcut(found.account.name, found.account.type)
+                                } else {
+                                    "All Accounts"
                                 }
-                                FilterChip(
-                                    selected = selectedExportAccountId == accWithBal.account.id,
-                                    onClick = { selectedExportAccountId = accWithBal.account.id },
-                                    label = { Text(shortcut) },
-                                    leadingIcon = if (selectedExportAccountId == accWithBal.account.id) {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                    } else null
-                                )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Date Range Filter
-                        Text(
-                            text = "Statement Period (Date Range):",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            item {
-                                FilterChip(
-                                    selected = statementDatePreset == "all",
-                                    onClick = { statementDatePreset = "all" },
-                                    label = { Text("All Time") },
-                                    leadingIcon = if (statementDatePreset == "all") {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                    } else null
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = statementDatePreset == "this_month",
-                                    onClick = {
-                                        statementDatePreset = "this_month"
-                                        val calStart = Calendar.getInstance().apply {
-                                            set(Calendar.DAY_OF_MONTH, 1)
-                                            set(Calendar.HOUR_OF_DAY, 0)
-                                            set(Calendar.MINUTE, 0)
-                                            set(Calendar.SECOND, 0)
-                                            set(Calendar.MILLISECOND, 0)
-                                        }
-                                        val calEnd = Calendar.getInstance().apply {
-                                            set(Calendar.HOUR_OF_DAY, 23)
-                                            set(Calendar.MINUTE, 59)
-                                            set(Calendar.SECOND, 59)
-                                            set(Calendar.MILLISECOND, 999)
-                                        }
-                                        statementFromMillis = calStart.timeInMillis
-                                        statementToMillis = calEnd.timeInMillis
-                                    },
-                                    label = { Text("This Month") },
-                                    leadingIcon = if (statementDatePreset == "this_month") {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                    } else null
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = statementDatePreset == "last_30_days",
-                                    onClick = {
-                                        statementDatePreset = "last_30_days"
-                                        val calStart = Calendar.getInstance().apply {
-                                            add(Calendar.DAY_OF_MONTH, -30)
-                                            set(Calendar.HOUR_OF_DAY, 0)
-                                            set(Calendar.MINUTE, 0)
-                                            set(Calendar.SECOND, 0)
-                                            set(Calendar.MILLISECOND, 0)
-                                        }
-                                        val calEnd = Calendar.getInstance().apply {
-                                            set(Calendar.HOUR_OF_DAY, 23)
-                                            set(Calendar.MINUTE, 59)
-                                            set(Calendar.SECOND, 59)
-                                            set(Calendar.MILLISECOND, 999)
-                                        }
-                                        statementFromMillis = calStart.timeInMillis
-                                        statementToMillis = calEnd.timeInMillis
-                                    },
-                                    label = { Text("Last 30 Days") },
-                                    leadingIcon = if (statementDatePreset == "last_30_days") {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                    } else null
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = statementDatePreset == "custom",
-                                    onClick = { statementDatePreset = "custom" },
-                                    label = { Text("Custom Range") },
-                                    leadingIcon = if (statementDatePreset == "custom") {
-                                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                                    } else null
-                                )
+                        val selectedPeriodLabel = remember(statementDatePreset) {
+                            when (statementDatePreset) {
+                                "this_month" -> "This Month"
+                                "last_30_days" -> "Last 30 Days"
+                                "custom" -> "Custom Range"
+                                else -> "All Time"
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // From Date & To Date Clickable Selectors
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(IntrinsicSize.Min),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // From Date Picker
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        val c = Calendar.getInstance().apply { timeInMillis = statementFromMillis }
-                                        DatePickerDialog(
-                                            context,
-                                            { _, y, m, d ->
-                                                val newCal = Calendar.getInstance().apply {
-                                                    set(Calendar.YEAR, y)
-                                                    set(Calendar.MONTH, m)
-                                                    set(Calendar.DAY_OF_MONTH, d)
-                                                    set(Calendar.HOUR_OF_DAY, 0)
-                                                    set(Calendar.MINUTE, 0)
-                                                    set(Calendar.SECOND, 0)
-                                                    set(Calendar.MILLISECOND, 0)
-                                                }
-                                                statementFromMillis = newCal.timeInMillis
-                                                statementDatePreset = "custom"
-                                            },
-                                            c.get(Calendar.YEAR),
-                                            c.get(Calendar.MONTH),
-                                            c.get(Calendar.DAY_OF_MONTH)
-                                        ).show()
-                                    }
-                                    .testTag("statement_from_date_picker"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    width = 1.dp,
-                                    color = if (statementDatePreset != "all") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                )
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        text = "From Date",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 1. Statement Scope Dropdown
+                            Box(modifier = Modifier.weight(1f)) {
+                                Surface(
+                                    onClick = { isScopeDropdownExpanded = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selectedExportAccountId != null) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("statement_scope_dropdown")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Scope",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = selectedAccountLabel,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         Icon(
-                                            imageVector = Icons.Default.CalendarMonth,
-                                            contentDescription = "From Date",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
+                                            imageVector = if (isScopeDropdownExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Select Scope",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = DateUtils.formatDateOnly(statementFromMillis),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            minLines = 1,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = isScopeDropdownExpanded,
+                                    onDismissRequest = { isScopeDropdownExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "All Accounts",
+                                                fontWeight = if (selectedExportAccountId == null) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountBalance,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        trailingIcon = if (selectedExportAccountId == null) {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            selectedExportAccountId = null
+                                            isScopeDropdownExpanded = false
+                                        }
+                                    )
+                                    accountsWithBal.forEach { accWithBal ->
+                                        val shortcut = PredefinedBanks.getShortcut(accWithBal.account.name, accWithBal.account.type)
+                                        val isSelected = selectedExportAccountId == accWithBal.account.id
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = shortcut,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                AccountBrandBadge(
+                                                    accountName = accWithBal.account.name,
+                                                    accountType = accWithBal.account.type,
+                                                    colorHex = accWithBal.account.colorHex,
+                                                    size = 18.dp,
+                                                    showUserIndicator = false
+                                                )
+                                            },
+                                            trailingIcon = if (isSelected) {
+                                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                            } else null,
+                                            onClick = {
+                                                selectedExportAccountId = accWithBal.account.id
+                                                isScopeDropdownExpanded = false
+                                            }
                                         )
                                     }
                                 }
                             }
 
-                            // To Date Picker
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        val c = Calendar.getInstance().apply { timeInMillis = statementToMillis }
-                                        DatePickerDialog(
-                                            context,
-                                            { _, y, m, d ->
-                                                val newCal = Calendar.getInstance().apply {
-                                                    set(Calendar.YEAR, y)
-                                                    set(Calendar.MONTH, m)
-                                                    set(Calendar.DAY_OF_MONTH, d)
-                                                    set(Calendar.HOUR_OF_DAY, 23)
-                                                    set(Calendar.MINUTE, 59)
-                                                    set(Calendar.SECOND, 59)
-                                                    set(Calendar.MILLISECOND, 999)
-                                                }
-                                                statementToMillis = newCal.timeInMillis
-                                                statementDatePreset = "custom"
-                                            },
-                                            c.get(Calendar.YEAR),
-                                            c.get(Calendar.MONTH),
-                                            c.get(Calendar.DAY_OF_MONTH)
-                                        ).show()
-                                    }
-                                    .testTag("statement_to_date_picker"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = androidx.compose.foundation.BorderStroke(
-                                    width = 1.dp,
-                                    color = if (statementDatePreset != "all") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                )
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        text = "To Date",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 2. Statement Period Dropdown
+                            Box(modifier = Modifier.weight(1f)) {
+                                Surface(
+                                    onClick = { isPeriodDropdownExpanded = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (statementDatePreset != "all") MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("statement_period_dropdown")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Period",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = selectedPeriodLabel,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         Icon(
-                                            imageVector = Icons.Default.CalendarMonth,
-                                            contentDescription = "To Date",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
+                                            imageVector = if (isPeriodDropdownExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "Select Period",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = DateUtils.formatDateOnly(statementToMillis),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            minLines = 1,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = isPeriodDropdownExpanded,
+                                    onDismissRequest = { isPeriodDropdownExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "All Time",
+                                                fontWeight = if (statementDatePreset == "all") FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        trailingIcon = if (statementDatePreset == "all") {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            statementDatePreset = "all"
+                                            isPeriodDropdownExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "This Month",
+                                                fontWeight = if (statementDatePreset == "this_month") FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        trailingIcon = if (statementDatePreset == "this_month") {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            statementDatePreset = "this_month"
+                                            val calStart = Calendar.getInstance().apply {
+                                                set(Calendar.DAY_OF_MONTH, 1)
+                                                set(Calendar.HOUR_OF_DAY, 0)
+                                                set(Calendar.MINUTE, 0)
+                                                set(Calendar.SECOND, 0)
+                                                set(Calendar.MILLISECOND, 0)
+                                            }
+                                            val calEnd = Calendar.getInstance().apply {
+                                                set(Calendar.HOUR_OF_DAY, 23)
+                                                set(Calendar.MINUTE, 59)
+                                                set(Calendar.SECOND, 59)
+                                                set(Calendar.MILLISECOND, 999)
+                                            }
+                                            statementFromMillis = calStart.timeInMillis
+                                            statementToMillis = calEnd.timeInMillis
+                                            isPeriodDropdownExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Last 30 Days",
+                                                fontWeight = if (statementDatePreset == "last_30_days") FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        trailingIcon = if (statementDatePreset == "last_30_days") {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            statementDatePreset = "last_30_days"
+                                            val calStart = Calendar.getInstance().apply {
+                                                add(Calendar.DAY_OF_MONTH, -30)
+                                                set(Calendar.HOUR_OF_DAY, 0)
+                                                set(Calendar.MINUTE, 0)
+                                                set(Calendar.SECOND, 0)
+                                                set(Calendar.MILLISECOND, 0)
+                                            }
+                                            val calEnd = Calendar.getInstance().apply {
+                                                set(Calendar.HOUR_OF_DAY, 23)
+                                                set(Calendar.MINUTE, 59)
+                                                set(Calendar.SECOND, 59)
+                                                set(Calendar.MILLISECOND, 999)
+                                            }
+                                            statementFromMillis = calStart.timeInMillis
+                                            statementToMillis = calEnd.timeInMillis
+                                            isPeriodDropdownExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Custom Range",
+                                                fontWeight = if (statementDatePreset == "custom") FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        trailingIcon = if (statementDatePreset == "custom") {
+                                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            statementDatePreset = "custom"
+                                            isPeriodDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = statementDatePreset == "custom") {
+                            Column {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    // From Date Picker
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                val c = Calendar.getInstance().apply { timeInMillis = statementFromMillis }
+                                                DatePickerDialog(
+                                                    context,
+                                                    { _, y, m, d ->
+                                                        val newCal = Calendar.getInstance().apply {
+                                                            set(Calendar.YEAR, y)
+                                                            set(Calendar.MONTH, m)
+                                                            set(Calendar.DAY_OF_MONTH, d)
+                                                            set(Calendar.HOUR_OF_DAY, 0)
+                                                            set(Calendar.MINUTE, 0)
+                                                            set(Calendar.SECOND, 0)
+                                                            set(Calendar.MILLISECOND, 0)
+                                                        }
+                                                        statementFromMillis = newCal.timeInMillis
+                                                        statementDatePreset = "custom"
+                                                    },
+                                                    c.get(Calendar.YEAR),
+                                                    c.get(Calendar.MONTH),
+                                                    c.get(Calendar.DAY_OF_MONTH)
+                                                ).show()
+                                            }
+                                            .testTag("statement_from_date_picker"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text(
+                                                text = "From Date",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CalendarMonth,
+                                                    contentDescription = "From Date",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = DateUtils.formatDateOnly(statementFromMillis),
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    minLines = 1,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // To Date Picker
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                val c = Calendar.getInstance().apply { timeInMillis = statementToMillis }
+                                                DatePickerDialog(
+                                                    context,
+                                                    { _, y, m, d ->
+                                                        val newCal = Calendar.getInstance().apply {
+                                                            set(Calendar.YEAR, y)
+                                                            set(Calendar.MONTH, m)
+                                                            set(Calendar.DAY_OF_MONTH, d)
+                                                            set(Calendar.HOUR_OF_DAY, 23)
+                                                            set(Calendar.MINUTE, 59)
+                                                            set(Calendar.SECOND, 59)
+                                                            set(Calendar.MILLISECOND, 999)
+                                                        }
+                                                        statementToMillis = newCal.timeInMillis
+                                                        statementDatePreset = "custom"
+                                                    },
+                                                    c.get(Calendar.YEAR),
+                                                    c.get(Calendar.MONTH),
+                                                    c.get(Calendar.DAY_OF_MONTH)
+                                                ).show()
+                                            }
+                                            .testTag("statement_to_date_picker"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text(
+                                                text = "To Date",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CalendarMonth,
+                                                    contentDescription = "To Date",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = DateUtils.formatDateOnly(statementToMillis),
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    minLines = 1,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -972,6 +1228,73 @@ fun SettingsScreen(
                                     .fillMaxHeight()
                             )
                         }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        Text(
+                            text = "Color Palette",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = "Select an attractive financial accent theme",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppThemes.allThemes.forEach { theme ->
+                                val isSelected = selectedThemeId == theme.id || (selectedThemeId == "default" && theme.id == "default")
+                                Surface(
+                                    onClick = { onSelectTheme(theme.id) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(72.dp)
+                                        .testTag("theme_btn_${theme.id}"),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            theme.previewColors.forEach { c ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .background(c, CircleShape)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = theme.displayName.substringBefore(" "),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1144,6 +1467,82 @@ fun SettingsScreen(
             }
         )
     }
+
+    // Local Backup Restore Confirmation Dialog
+    if (pendingRestoreBackupFile != null) {
+        val target = pendingRestoreBackupFile!!
+        AlertDialog(
+            onDismissRequest = { pendingRestoreBackupFile = null },
+            icon = {
+                Icon(
+                    Icons.Default.Restore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Restore Transactions Backup?",
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Are you sure you want to restore transactions and accounts from this backup file?",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "File: ${target.name}",
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = "Path: ${target.absolutePath}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Contains ${target.transactionsCount} transactions & ${target.accountsCount} accounts (${LocalBackupManager.formatFileSize(target.sizeBytes)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Duplicate transactions will be safely skipped. New accounts and transactions will be safely imported into your local vault.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val file = target.file
+                        pendingRestoreBackupFile = null
+                        onRestoreLocalBackupFile(file)
+                    }
+                ) {
+                    Text("Restore Data")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingRestoreBackupFile = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1183,10 +1582,12 @@ private fun SettingsSectionHeader(
 private fun GoogleAccountCard(
     googleUser: GoogleUserProfile?,
     cloudSyncStatus: CloudSyncStatus,
+    isCloudRestoreInProgress: Boolean = false,
     onSignInClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onSyncNowClick: () -> Unit,
-    onRestoreClick: () -> Unit = {}
+    onRestoreClick: () -> Unit = {},
+    onAuthorizeDriveClick: () -> Unit = onSyncNowClick
 ) {
     ElevatedCard(
         shape = RoundedCornerShape(16.dp),
@@ -1209,8 +1610,10 @@ private fun GoogleAccountCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        UserProfileAvatar(
-                            user = googleUser,
+                        GoogleAccountAvatar(
+                            displayName = googleUser.displayName,
+                            email = googleUser.email,
+                            photoUrl = googleUser.photoUrl,
                             size = 46.dp
                         )
                         Column {
@@ -1249,23 +1652,29 @@ private fun GoogleAccountCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = if (cloudSyncStatus is CloudSyncStatus.Syncing) Icons.Default.Sync else Icons.Default.CloudDone,
+                        imageVector = when {
+                            isCloudRestoreInProgress || cloudSyncStatus is CloudSyncStatus.Syncing -> Icons.Default.Sync
+                            cloudSyncStatus is CloudSyncStatus.Synced -> Icons.Default.CloudDone
+                            else -> Icons.Default.CloudSync
+                        },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (cloudSyncStatus is CloudSyncStatus.Error) ExpenseRed else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = when (cloudSyncStatus) {
-                            is CloudSyncStatus.Syncing -> "Syncing data to Google Drive..."
-                            is CloudSyncStatus.Synced -> "Synced (${cloudSyncStatus.accountsCount} accounts)"
-                            is CloudSyncStatus.Error -> "Sync Error"
-                            else -> "Ready to sync"
+                        text = when {
+                            isCloudRestoreInProgress -> "Restoring backup from Google Drive..."
+                            cloudSyncStatus is CloudSyncStatus.Syncing -> "Backing up data to Google Drive..."
+                            cloudSyncStatus is CloudSyncStatus.Synced -> "Synced to Google Drive (${cloudSyncStatus.accountsCount} accounts, ${cloudSyncStatus.transactionsCount} txns)"
+                            cloudSyncStatus is CloudSyncStatus.Error -> "Cloud Sync Issue"
+                            else -> "Ready to back up to Google Drive"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (cloudSyncStatus is CloudSyncStatus.Error) ExpenseRed else MaterialTheme.colorScheme.onSurface
                     )
                 }
-                if (cloudSyncStatus is CloudSyncStatus.Synced) {
+                if (cloudSyncStatus is CloudSyncStatus.Synced && !isCloudRestoreInProgress) {
                     val timeStr = SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(cloudSyncStatus.timestamp))
                     Text(
                         text = "Last sync: $timeStr",
@@ -1273,18 +1682,41 @@ private fun GoogleAccountCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 22.dp, top = 2.dp)
                     )
+                } else if (cloudSyncStatus is CloudSyncStatus.Error && !isCloudRestoreInProgress) {
+                    Text(
+                        text = cloudSyncStatus.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ExpenseRed,
+                        modifier = Modifier.padding(start = 22.dp, top = 2.dp)
+                    )
+                    val needsPermissionAction =
+                        cloudSyncStatus.message.contains("permission", ignoreCase = true) ||
+                            cloudSyncStatus.message.contains("authorize", ignoreCase = true)
+                    if (needsPermissionAction) {
+                        OutlinedButton(
+                            onClick = onAuthorizeDriveClick,
+                            enabled = cloudSyncStatus !is CloudSyncStatus.Syncing && !isCloudRestoreInProgress,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .padding(start = 22.dp, top = 8.dp)
+                                .testTag("btn_grant_drive_permission")
+                        ) {
+                            Text("Grant Google Drive Permission", fontSize = 12.sp)
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Sync Now and Restore buttons
+                val isBusy = cloudSyncStatus is CloudSyncStatus.Syncing || isCloudRestoreInProgress
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = onSyncNowClick,
-                        enabled = cloudSyncStatus !is CloudSyncStatus.Syncing,
+                        enabled = !isBusy,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                         modifier = Modifier
@@ -1302,22 +1734,32 @@ private fun GoogleAccountCard(
                         } else {
                             Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sync Now", fontSize = 12.sp)
+                            Text("Back Up", fontSize = 12.sp)
                         }
                     }
 
                     OutlinedButton(
                         onClick = onRestoreClick,
-                        enabled = cloudSyncStatus !is CloudSyncStatus.Syncing,
+                        enabled = !isBusy,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("btn_restore_now")
                     ) {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Restore", fontSize = 12.sp)
+                        if (isCloudRestoreInProgress) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restoring", fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Restore", fontSize = 12.sp)
+                        }
                     }
                 }
             } else {
@@ -1354,22 +1796,11 @@ private fun GoogleAccountCard(
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-                Button(
+                ContinueWithGoogleButton(
                     onClick = onSignInClick,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("btn_google_sign_in"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Text(
-                        text = "Sign In with Google",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
-                }
+                    text = "Sign in with Google",
+                    modifier = Modifier.testTag("btn_google_sign_in")
+                )
             }
         }
     }
@@ -1510,5 +1941,432 @@ private fun PrivacyBulletItem(title: String, description: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun LocalStorageBackupCard(
+    accountsCount: Int,
+    transactionsCount: Int,
+    isBackupInProgress: Boolean,
+    isRestoreInProgress: Boolean,
+    lastBackupResult: BackupExportResult?,
+    localBackups: List<BackupFileInfo>,
+    isBackupsListExpanded: Boolean,
+    onToggleBackupsExpanded: () -> Unit,
+    onExportClick: () -> Unit,
+    onImportFileClick: () -> Unit,
+    onRestoreDetectedFile: (BackupFileInfo) -> Unit,
+    onDismissResult: () -> Unit,
+    onShareFile: (File) -> Unit,
+    onCopyPath: (String) -> Unit
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card_local_backup")
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Storage,
+                            contentDescription = "Local Storage",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Local Storage Backup",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.padding(start = 2.dp)
+                        ) {
+                            Text(
+                                text = "100% Offline",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Export transactions to internal storage as backup (.json) with full offline privacy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Current Data Status
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Current App Data:",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "$accountsCount Bank Accounts • $transactionsCount Transactions",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Main Actions: Export Backup & Import File
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onExportClick,
+                    enabled = !isBackupInProgress && !isRestoreInProgress,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("btn_export_local_backup")
+                ) {
+                    if (isBackupInProgress) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Exporting...", fontSize = 12.sp)
+                    } else {
+                        Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export Backup", fontSize = 12.sp)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onImportFileClick,
+                    enabled = !isBackupInProgress && !isRestoreInProgress,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("btn_import_local_backup")
+                ) {
+                    if (isRestoreInProgress) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restoring...", fontSize = 12.sp)
+                    } else {
+                        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import & Restore", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // Saved Backup Path Result Banner (when export succeeds)
+            if (lastBackupResult != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                if (lastBackupResult.success) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("banner_backup_path_result")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Backup Saved Successfully!",
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDismissResult,
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "SAVED BACKUP PATH:",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            // Exact File Path Container
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = lastBackupResult.absolutePath,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${lastBackupResult.accountsCount} accounts • ${lastBackupResult.transactionsCount} transactions included",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = { onCopyPath(lastBackupResult.absolutePath) },
+                                    modifier = Modifier.testTag("btn_copy_backup_path")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copy Path", fontSize = 12.sp)
+                                }
+                                if (lastBackupResult.file != null) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Button(
+                                        onClick = { onShareFile(lastBackupResult.file) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                                        modifier = Modifier.testTag("btn_share_backup_file")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Share File", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = lastBackupResult.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = onDismissResult, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Detected Backups List
+            if (localBackups.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleBackupsExpanded() }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Detected Backups on Device (${localBackups.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isBackupsListExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (isBackupsListExpanded) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        localBackups.forEach { backup ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = backup.name,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = LocalBackupManager.formatFileSize(backup.sizeBytes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "${backup.accountsCount} accounts • ${backup.transactionsCount} txns • ${SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH).format(Date(backup.timestamp))}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = backup.absolutePath,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = { onCopyPath(backup.absolutePath) }
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Copy Path", fontSize = 11.sp)
+                                        }
+
+                                        TextButton(
+                                            onClick = { onShareFile(backup.file) }
+                                        ) {
+                                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Share", fontSize = 11.sp)
+                                        }
+
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Button(
+                                            onClick = { onRestoreDetectedFile(backup) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding
+                                        ) {
+                                            Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Restore", fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
