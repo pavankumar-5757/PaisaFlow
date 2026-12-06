@@ -1,0 +1,36 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Circular Background -->
+    <path
+        android:fillColor="#E8F0FE"
+        android:pathData="M24,24m-22,0a22,22 0,1 1,44 0a22,22 0,1 1,-44 0" />
+
+    <!-- Google Outer Ring Accent -->
+    <path
+        android:strokeColor="#1A73E8"
+        android:strokeWidth="1.5"
+        android:pathData="M24,24m-21,0a21,21 0,1 1,42 0a21,21 0,1 1,-42 0" />
+
+    <!-- Avatar Head -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M24,11a7,7 0,1 0,0.001,14.001A7,7 0,0 0,24,11z" />
+
+    <!-- Avatar Hair / Forehead Accent -->
+    <path
+        android:fillColor="#4285F4"
+        android:pathData="M18.5,15c1,-3 4,-5 6.5,-5s5.5,2 6.5,5c-2,-1.5 -4.5,-2 -6.5,-2s-4.5,0.5 -6.5,2z" />
+
+    <!-- Avatar Shoulders / Torso -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M12,39c0,-6.63 5.37,-12 12,-12s12,5.37 12,12c-3.5,2.5 -7.8,4 -12,4s-8.5,-1.5 -12,-4z" />
+
+    <!-- Collar / Shirt Accent -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,27.5l2,3l2,-3c-0.6,-0.1 -1.4,-0.1 -2,-0.1s-1.4,0 -2,0.1z" />
+</vector>

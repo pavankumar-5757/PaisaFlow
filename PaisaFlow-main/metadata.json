@@ -1,0 +1,8 @@
+{
+  "name": "Paisa Flow",
+  "description": "Minimalist multi-account expense tracker with Indian Rupee transactions, category breakdown, and monthly analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
