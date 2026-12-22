@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -165,6 +167,7 @@ fun QrScannerSheet(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val isImeVisible = WindowInsets.isImeVisible
 
     var stage by remember { mutableStateOf(ScannerStage.SCANNING) }
     var scannedDetails by remember { mutableStateOf<UpiPaymentDetails?>(null) }
@@ -259,8 +262,19 @@ fun QrScannerSheet(
         )
     ) {
         BackHandler(enabled = true) {
-            keyboardController?.hide()
-            focusManager.clearFocus(force = true)
+            if (isImeVisible) {
+                keyboardController?.hide()
+                focusManager.clearFocus(force = true)
+            } else {
+                when (stage) {
+                    ScannerStage.SCANNING, ScannerStage.PAYMENT_SUCCESS -> onDismiss()
+                    ScannerStage.PAYMENT_DETAILS -> {
+                        scannedDetails = null
+                        stage = ScannerStage.SCANNING
+                    }
+                    ScannerStage.AWAITING_CONFIRMATION -> stage = ScannerStage.PAYMENT_DETAILS
+                }
+            }
         }
 
         Surface(

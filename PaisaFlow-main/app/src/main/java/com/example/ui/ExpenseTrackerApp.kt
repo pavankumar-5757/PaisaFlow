@@ -363,7 +363,7 @@ fun ExpenseTrackerApp(
             isUpiIntegrationDialogOpen ||
             deleteTarget != null
 
-        BackHandler(enabled = currentScreen != NavDestination.DASHBOARD && !hasActiveOverlay) {
+        BackHandler(enabled = viewModel.canNavigateBack() && !hasActiveOverlay) {
             viewModel.navigateBack()
         }
 

@@ -90,6 +90,7 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     // Navigation State
     private val _currentScreen = MutableStateFlow(NavDestination.DASHBOARD)
     val currentScreen: StateFlow<NavDestination> = _currentScreen.asStateFlow()
+    private val navigationBackStack = mutableListOf<NavDestination>()
 
     private val _selectedAccountId = MutableStateFlow<Long?>(null)
     val selectedAccountId: StateFlow<Long?> = _selectedAccountId.asStateFlow()
@@ -522,6 +523,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     // Navigation actions
     fun navigateTo(destination: NavDestination) {
+        val current = _currentScreen.value
+        if (destination == current) return
+
+        navigationBackStack.add(current)
         if (destination != NavDestination.ACCOUNT_DETAIL) {
             _selectedAccountId.value = null
         }
@@ -529,15 +534,25 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openAccountDetails(accountId: Long) {
+        if (_currentScreen.value != NavDestination.ACCOUNT_DETAIL) {
+            navigationBackStack.add(_currentScreen.value)
+        }
         _selectedAccountId.value = accountId
         _currentScreen.value = NavDestination.ACCOUNT_DETAIL
     }
 
+    fun canNavigateBack(): Boolean =
+        navigationBackStack.isNotEmpty() || _currentScreen.value == NavDestination.ACCOUNT_DETAIL
+
     fun navigateBack() {
-        if (_currentScreen.value == NavDestination.ACCOUNT_DETAIL) {
+        val previousScreen = navigationBackStack.removeLastOrNull()
+        if (previousScreen != null) {
+            if (previousScreen != NavDestination.ACCOUNT_DETAIL) {
+                _selectedAccountId.value = null
+            }
+            _currentScreen.value = previousScreen
+        } else if (_currentScreen.value == NavDestination.ACCOUNT_DETAIL) {
             _selectedAccountId.value = null
-            _currentScreen.value = NavDestination.DASHBOARD
-        } else {
             _currentScreen.value = NavDestination.DASHBOARD
         }
     }

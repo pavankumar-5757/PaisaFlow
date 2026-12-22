@@ -88,6 +88,7 @@ import com.example.data.model.TransactionWithAccount
 import com.example.ui.components.TransactionRow
 import com.example.ui.theme.ExpenseRed
 import com.example.ui.theme.IncomeGreen
+import com.example.util.CurrencyUtils
 
 @Composable
 fun TransactionsScreen(
@@ -134,6 +135,22 @@ fun TransactionsScreen(
         } else {
             CategoryConstants.allCategories
         }
+    }
+    val incomingTotal = remember(transactions) {
+        transactions.asSequence()
+            .filter { it.transaction.type == TransactionType.CREDIT }
+            .sumOf { it.transaction.amount }
+    }
+    val outgoingTotal = remember(transactions) {
+        transactions.asSequence()
+            .filter { it.transaction.type == TransactionType.DEBIT }
+            .sumOf { it.transaction.amount }
+    }
+    val remainingTotal = incomingTotal - outgoingTotal
+    val remainingColor = when {
+        remainingTotal > 0.0 -> IncomeGreen
+        remainingTotal < 0.0 -> ExpenseRed
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Scaffold(
@@ -764,6 +781,103 @@ fun TransactionsScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("transaction_totals_summary"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Matched totals",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                                    contentDescription = null,
+                                    tint = IncomeGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Incoming",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IncomeGreen
+                                    )
+                                    Text(
+                                        text = CurrencyUtils.formatInr(incomingTotal),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = IncomeGreen,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.TrendingDown,
+                                    contentDescription = null,
+                                    tint = ExpenseRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Outgoing",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ExpenseRed
+                                    )
+                                    Text(
+                                        text = CurrencyUtils.formatInr(outgoingTotal),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = ExpenseRed,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Remaining (Incoming − Outgoing)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = remainingColor
+                            )
+                            Text(
+                                text = CurrencyUtils.formatInr(remainingTotal),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = remainingColor
+                            )
                         }
                     }
                 }

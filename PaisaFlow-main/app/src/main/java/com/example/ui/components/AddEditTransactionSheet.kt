@@ -405,9 +405,13 @@ fun AddEditTransactionSheet(
     ) {
         val scrollState = rememberScrollState()
 
-        // Back / keyboard-down gesture ONLY hides the keyboard and clears focus; never discards
+        // Back first closes the keyboard, then follows the same safe discard flow as the close button.
         BackHandler(enabled = true) {
-            dismissKeyboardOnly()
+            when {
+                showDiscardConfirmDialog -> showDiscardConfirmDialog = false
+                isImeVisible -> dismissKeyboardOnly()
+                else -> dismissSheetOrConfirm()
+            }
         }
 
         Surface(
