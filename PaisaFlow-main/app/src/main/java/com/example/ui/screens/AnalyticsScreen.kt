@@ -759,7 +759,10 @@ fun AnalyticsScreen(
                     }
                 }
             } else {
-                items(report.transactionsInPeriod) { txnWithAcc ->
+                items(
+                    items = report.transactionsInPeriod,
+                    key = { item -> item.transaction.id }
+                ) { txnWithAcc ->
                     AnalyticsTransactionItemCard(
                         txnWithAcc = txnWithAcc,
                         onClick = { onTransactionClick(txnWithAcc.transaction) }
@@ -792,31 +795,33 @@ fun AnalyticsTransactionItemCard(
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Category / Direction Icon
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .background(catInfo.color.copy(alpha = 0.15f), CircleShape),
+                    .background(
+                        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(catInfo.color.copy(alpha = 0.82f), catInfo.color)
+                        ),
+                        shape = CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.24f),
+                    modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(9.dp)
+                ) {}
                 Icon(
                     imageVector = catInfo.icon,
                     contentDescription = catInfo.name,
-                    tint = catInfo.color,
-                    modifier = Modifier.size(20.dp)
+                    tint = Color.White,
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (txn.note.isNotBlank()) txn.note else txn.category,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -825,25 +830,24 @@ fun AnalyticsTransactionItemCard(
                         accountName = txnWithAcc.accountName,
                         accountType = AccountType.BANK,
                         colorHex = txnWithAcc.accountColorHex,
-                        size = 14.dp,
+                        size = 18.dp,
                         showUserIndicator = false
                     )
                     Text(
                         text = txnWithAcc.accountName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "•",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = DateUtils.formatRelativeDate(txn.timestamp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Text(
+                    text = DateUtils.formatDateTime(txn.timestamp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -860,7 +864,9 @@ fun AnalyticsTransactionItemCard(
                     Text(
                         text = txn.paymentApp,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.tertiary
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

@@ -1,6 +1,7 @@
 package com.example.util
 
 import android.content.ClipData
+import android.content.ContentUris
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
@@ -172,6 +173,8 @@ object LocalBackupManager {
                 }
             }
 
+            deletePreviousLocalBackups(context, fileName, publicDownloadsDir, appBackupDir)
+
             val bestFile = if (primaryFile.exists() && primaryFile.length() > 0) primaryFile else appFile
             val resolvedPath = bestFile.absolutePath
 
@@ -193,6 +196,52 @@ object LocalBackupManager {
                 transactionsCount = 0,
                 message = "Failed to create backup: ${e.localizedMessage ?: "Unknown error"}"
             )
+        }
+    }
+
+    private fun deletePreviousLocalBackups(
+        context: Context,
+        currentFileName: String,
+        publicDownloadsDir: File,
+        appBackupDir: File
+    ) {
+        val backupPrefix = "Paisa_Flow_Backup_"
+        listOf(publicDownloadsDir, appBackupDir).forEach { directory ->
+            directory.listFiles()
+                ?.filter { it.name.startsWith(backupPrefix) && it.name.endsWith(".json") && it.name != currentFileName }
+                ?.forEach { oldFile ->
+                    if (!oldFile.delete()) Log.w(TAG, "Could not delete previous backup: ${oldFile.absolutePath}")
+                }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val resolver = context.contentResolver
+                val relativePath = Environment.DIRECTORY_DOWNLOADS + "/Paisa Flow/"
+                val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME)
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    projection,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                    arrayOf(relativePath),
+                    null
+                )?.use { cursor ->
+                    val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    while (cursor.moveToNext()) {
+                        val name = cursor.getString(nameColumn)
+                        if (name.startsWith(backupPrefix) && name.endsWith(".json") && name != currentFileName) {
+                            val oldUri = ContentUris.withAppendedId(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                cursor.getLong(idColumn)
+                            )
+                            resolver.delete(oldUri, null, null)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not remove previous MediaStore backups: ${e.message}")
+            }
         }
     }
 

@@ -5,14 +5,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -38,19 +35,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PauseCircle
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FabPosition
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +53,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
@@ -370,26 +365,6 @@ fun ExpenseTrackerApp(
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            floatingActionButton = {
-                if (currentScreen != NavDestination.ACCOUNT_DETAIL && currentScreen != NavDestination.SETTINGS) {
-                    FloatingActionButton(
-                        onClick = { viewModel.openAddTransaction() },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("fab_add_transaction")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "New Transaction",
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            },
-            floatingActionButtonPosition = FabPosition.End,
             bottomBar = {
                 // Bottom Bar is displayed on primary screens (Dashboard, Analytics, All Transactions)
                 if (currentScreen != NavDestination.ACCOUNT_DETAIL) {
@@ -454,30 +429,39 @@ fun ExpenseTrackerApp(
                             modifier = Modifier.testTag("nav_item_transactions")
                         )
 
-                        // 3. Scan QR
+                        // Center Add action
                         NavigationBarItem(
                             selected = false,
-                            onClick = { viewModel.openQrScanner() },
+                            onClick = { viewModel.openAddTransaction() },
                             icon = {
-                                Icon(
-                                    imageVector = Icons.Filled.QrCodeScanner,
-                                    contentDescription = "Scan UPI QR"
-                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = "Add transaction",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
                             },
                             label = {
                                 Text(
-                                    text = "Scan QR",
+                                    text = "Add",
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             },
                             colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                indicatorColor = Color.Transparent
                             ),
-                            modifier = Modifier.testTag("nav_item_scan_qr")
+                            modifier = Modifier.testTag("nav_item_add_transaction")
                         )
 
                         // 4. Analytics
@@ -545,38 +529,10 @@ fun ExpenseTrackerApp(
                 AnimatedContent(
                     targetState = currentScreen,
                     transitionSpec = {
-                        val isForward = targetState.ordinal >= initialState.ordinal
-                        if (isForward) {
-                            (slideInHorizontally(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                initialOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
-                            ) + fadeIn(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing)
-                            )).togetherWith(
-                                slideOutHorizontally(
-                                    animationSpec = tween(200, easing = FastOutLinearInEasing),
-                                    targetOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
-                                ) + fadeOut(
-                                    animationSpec = tween(180, easing = FastOutLinearInEasing)
-                                )
+                        fadeIn(animationSpec = tween(160, easing = FastOutSlowInEasing))
+                            .togetherWith(
+                                fadeOut(animationSpec = tween(120, easing = FastOutLinearInEasing))
                             )
-                        } else {
-                            (slideInHorizontally(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
-                            ) + fadeIn(
-                                animationSpec = tween(220, easing = FastOutSlowInEasing)
-                            )).togetherWith(
-                                slideOutHorizontally(
-                                    animationSpec = tween(200, easing = FastOutLinearInEasing),
-                                    targetOffsetX = { fullWidth -> (fullWidth * 0.12f).toInt() }
-                                ) + fadeOut(
-                                    animationSpec = tween(180, easing = FastOutLinearInEasing)
-                                )
-                            )
-                        }.using(
-                            SizeTransform(clip = false)
-                        )
                     },
                     label = "screen_transition"
                 ) { targetScreen ->
@@ -600,7 +556,6 @@ fun ExpenseTrackerApp(
                                 onSetBalanceAccounts = { ids -> viewModel.setDashboardBalanceAccounts(ids) },
                                 onSelectAllBalanceAccounts = { viewModel.selectAllDashboardBalanceAccounts() },
                                 onAccountClick = { accId -> viewModel.openAccountDetails(accId) },
-                                onAddAccountClick = { viewModel.openAddAccount() },
                                 onAddTransactionClick = { viewModel.openAddTransaction() },
                                 onTransactionClick = { txn -> viewModel.openEditTransaction(txn) },
                                 onDeleteTransactionClick = { txn -> viewModel.confirmDeleteTransaction(txn) },

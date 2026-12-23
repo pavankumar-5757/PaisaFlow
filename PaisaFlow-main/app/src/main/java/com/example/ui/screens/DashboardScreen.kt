@@ -86,6 +86,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -116,6 +117,7 @@ import com.example.util.CloudSyncStatus
 import com.example.util.CurrencyUtils
 import com.example.util.DateUtils
 import com.example.util.GoogleUserProfile
+import kotlinx.coroutines.flow.collect
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -132,7 +134,6 @@ fun DashboardScreen(
     onOpenSecuritySettings: () -> Unit,
     onOpenCloudSync: () -> Unit,
     onAccountClick: (Long) -> Unit,
-    onAddAccountClick: () -> Unit,
     onAddTransactionClick: () -> Unit,
     onTransactionClick: (Transaction) -> Unit,
     onDeleteTransactionClick: (Transaction) -> Unit,
@@ -170,6 +171,28 @@ fun DashboardScreen(
 
     // Scroll state for dashboard
     val listState = rememberLazyListState()
+    var isQrButtonVisible by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState) {
+        var previousIndex = listState.firstVisibleItemIndex
+        var previousOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (currentIndex, currentOffset) ->
+                val scrollingToLaterItems = currentIndex > previousIndex ||
+                    (currentIndex == previousIndex && currentOffset > previousOffset)
+                val scrollingToEarlierItems = currentIndex < previousIndex ||
+                    (currentIndex == previousIndex && currentOffset < previousOffset)
+
+                if (scrollingToLaterItems) {
+                    isQrButtonVisible = false
+                } else if (scrollingToEarlierItems) {
+                    isQrButtonVisible = true
+                }
+
+                previousIndex = currentIndex
+                previousOffset = currentOffset
+            }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -705,25 +728,6 @@ fun DashboardScreen(
                                 )
                             }
 
-                            TextButton(
-                                onClick = onAddAccountClick,
-                                modifier = Modifier.testTag("add_account_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Add Bank",
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    minLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
                     }
 
@@ -750,12 +754,6 @@ fun DashboardScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Button(onClick = onAddAccountClick) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Add Predefined Bank")
-                                }
                             }
                         }
                     } else {
@@ -817,13 +815,27 @@ fun DashboardScreen(
                                             .fillMaxHeight()
                                     )
                                 } else {
-                                    // Add shortcut placeholder
-                                    AddBankTilePlaceholder(
-                                        onClick = onAddAccountClick,
+                                    Card(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .fillMaxHeight()
-                                    )
+                                            .fillMaxHeight(),
+                                        shape = RoundedCornerShape(18.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Add accounts in Settings",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1039,23 +1051,28 @@ fun DashboardScreen(
             }
         }
 
-        // Bottom Middle: QR Scanner option in Dashboard
-        Surface(
-            onClick = onOpenQrScanner,
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            tonalElevation = 6.dp,
-            shadowElevation = 4.dp,
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-            ),
+        AnimatedVisibility(
+            visible = isQrButtonVisible,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 12.dp)
-                .testTag("dashboard_qr_scanner_btn")
+                .testTag("dashboard_qr_scanner_visibility")
         ) {
+            Surface(
+                onClick = onOpenQrScanner,
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                tonalElevation = 6.dp,
+                shadowElevation = 4.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier.testTag("dashboard_qr_scanner_btn")
+            ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1075,8 +1092,9 @@ fun DashboardScreen(
                 }
             }
         }
+    }
 
-        if (showSelectBalanceAccountsDialog) {
+    if (showSelectBalanceAccountsDialog) {
             SelectBalanceAccountsDialog(
                 accountsWithBal = accountsWithBal,
                 selectedAccountIds = selectedBalanceAccountIds,
@@ -1227,58 +1245,4 @@ fun BankTileItem(
     }
 }
 
-/**
- * Placeholder card shown when there is an odd count of bank accounts
- */
-@Composable
-fun AddBankTilePlaceholder(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.testTag("add_bank_tile_placeholder"),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Add Another Bank",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary,
-                minLines = 2,
-                maxLines = 2,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "Select Indian Bank",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
+

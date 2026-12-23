@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import android.app.DatePickerDialog
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
@@ -181,6 +183,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
+    var selectedSettingsPage by remember { mutableStateOf<SettingsPage?>(null) }
+    BackHandler(enabled = selectedSettingsPage != null) { selectedSettingsPage = null }
 
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
     var selectedExportAccountId by remember { mutableStateOf<Long?>(null) }
@@ -252,18 +256,27 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (selectedSettingsPage != null) {
+                        IconButton(onClick = { selectedSettingsPage = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Settings")
+                        }
+                    }
+                },
                 title = {
                     Column {
                         Text(
-                            text = "Settings",
+                            text = selectedSettingsPage?.title ?: "Settings",
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp
                         )
-                        Text(
-                            text = "Paisa Flow Personal Finance",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (selectedSettingsPage == null) {
+                            Text(
+                                text = "Paisa Flow Personal Finance",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -282,9 +295,15 @@ fun SettingsScreen(
         ) {
             item { Spacer(modifier = Modifier.height(4.dp)) }
 
+            if (selectedSettingsPage == null) {
+                items(SettingsPage.values().toList(), key = { it.name }) { page ->
+                    SettingsPageRow(page = page) { selectedSettingsPage = page }
+                }
+            }
+
+            if (selectedSettingsPage == SettingsPage.BACKUP_RESTORE) {
             // 1. Google Sign In & Cloud Backup Section
             item {
-                SettingsSectionHeader(title = "Google Account & Cloud Backup")
                 GoogleAccountCard(
                     googleUser = googleUser,
                     cloudSyncStatus = cloudSyncStatus,
@@ -299,7 +318,7 @@ fun SettingsScreen(
 
             // 2. Local Storage Backup & Restore Section (Offline)
             item {
-                SettingsSectionHeader(title = "Local Storage Backup & Restore")
+                SettingsSectionHeader(title = "Local Backup")
                 LocalStorageBackupCard(
                     accountsCount = accountsWithBal.size,
                     transactionsCount = allTransactions.size,
@@ -330,8 +349,10 @@ fun SettingsScreen(
                     }
                 )
             }
+            }
 
-            // 3. UPI App Integration Section
+            if (selectedSettingsPage == SettingsPage.SECURITY_PRIVACY) {
+            // UPI App Integration Section
             item {
                 val isUpiReady = isUpiAutoTrackEnabled && isNotificationListenerEnabled && hasPostNotificationsPermission
                 SettingsSectionHeader(title = "UPI App Integration")
@@ -408,14 +429,11 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
-            // 4. Bank Accounts Section
+            if (selectedSettingsPage == SettingsPage.BANK_ACCOUNTS) {
+            // Bank Accounts Section
             item {
-                SettingsSectionHeader(
-                    title = "Bank Accounts",
-                    actionText = "+ Add Bank",
-                    onActionClick = onAddAccountClick
-                )
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -602,10 +620,11 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
-            // 3. Download Statements in Excel Workbook
+            if (selectedSettingsPage == SettingsPage.FINANCIAL_STATEMENTS) {
+            // Download Statements in Excel Workbook
             item {
-                SettingsSectionHeader(title = "Financial Statements")
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
@@ -1254,10 +1273,11 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
-            // 4. Toggle Dark Theme Section
+            if (selectedSettingsPage == SettingsPage.APPEARANCE) {
+            // Toggle Dark Theme Section
             item {
-                SettingsSectionHeader(title = "Appearance & Display")
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -1382,10 +1402,11 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
 
-            // 5. App Security & Biometric
+            if (selectedSettingsPage == SettingsPage.SECURITY_PRIVACY) {
+            // App Security & Biometric
             item {
-                SettingsSectionHeader(title = "Security & Privacy")
                 OutlinedCard(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
@@ -1441,7 +1462,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Privacy Policy & Legal
+            // Privacy Policy & Legal
             item {
                 OutlinedCard(
                     shape = RoundedCornerShape(16.dp),
@@ -1499,6 +1520,7 @@ fun SettingsScreen(
             }
 
             item { Spacer(modifier = Modifier.height(24.dp)) }
+            }
         }
     }
 
@@ -1626,6 +1648,70 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+private enum class SettingsPage(val title: String, val icon: ImageVector, val accent: Color) {
+    BANK_ACCOUNTS("Bank Accounts", Icons.Default.AccountBalance, Color(0xFF3F72AF)),
+    FINANCIAL_STATEMENTS("Financial Statements", Icons.Default.Description, Color(0xFF208B57)),
+    APPEARANCE("Appearance & Display", Icons.Default.LightMode, Color(0xFFAA6C39)),
+    BACKUP_RESTORE("Backup & Restore", Icons.Default.Restore, Color(0xFF6750A4)),
+    SECURITY_PRIVACY("Security & Privacy", Icons.Default.Lock, Color(0xFFB24A62))
+}
+
+@Composable
+private fun SettingsPageRow(page: SettingsPage, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(
+                        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(page.accent, page.accent.copy(alpha = 0.72f))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.2f),
+                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp).size(10.dp)
+                ) {}
+                Icon(
+                    imageVector = page.icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Text(
+                text = page.title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 

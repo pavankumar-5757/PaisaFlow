@@ -653,12 +653,13 @@ fun AddEditTransactionSheet(
                 value = amountText,
                 onValueChange = { input ->
                     lastTypingOrFocusTime.set(System.currentTimeMillis())
-                    if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                    if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}(?:\\s*\\+\\s*\\d*\\.?\\d{0,2})*$"))) {
                         amountText = input
                         errorMessage = null
                     }
                 },
                 label = { Text("Amount (Indian Rupee)") },
+                supportingText = { Text("Use + to combine amounts, e.g. 120+45.50") },
                 prefix = {
                     Text(
                         "₹ ",
@@ -666,12 +667,12 @@ fun AddEditTransactionSheet(
                         color = if (type == TransactionType.CREDIT) IncomeGreen else ExpenseRed
                     )
                 },
-                placeholder = { Text("0.00") },
+                placeholder = { Text("120+45.50") },
                 textStyle = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 ),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1345,7 +1346,7 @@ fun AddEditTransactionSheet(
             // Save Transaction Button
             Button(
                 onClick = {
-                    val amt = CurrencyUtils.parseAmount(amountText)
+                    val amt = CurrencyUtils.parseAmountExpression(amountText)
                     if (amt == null || amt <= 0.0) {
                         errorMessage = "Please enter a valid amount greater than ₹0."
                         return@Button

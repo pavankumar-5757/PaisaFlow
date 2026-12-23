@@ -1,5 +1,6 @@
 package com.example.util
 
+import java.math.BigDecimal
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.util.Locale
@@ -49,5 +50,23 @@ object CurrencyUtils {
     fun parseAmount(input: String): Double? {
         val sanitized = input.replace("₹", "").replace(",", "").trim()
         return sanitized.toDoubleOrNull()
+    }
+
+    /** Parses an amount expression such as `120 + 45.50` without floating-point addition drift. */
+    fun parseAmountExpression(input: String): Double? {
+        val sanitized = input.replace("₹", "").replace(",", "").trim()
+        if (sanitized.isBlank()) return null
+
+        return try {
+            val parts = sanitized.split('+')
+            if (parts.any { it.isBlank() }) return null
+
+            val total = parts.fold(BigDecimal.ZERO) { sum, part ->
+                sum.add(BigDecimal(part.trim()))
+            }
+            total.toDouble().takeIf { it.isFinite() }
+        } catch (_: NumberFormatException) {
+            null
+        }
     }
 }
